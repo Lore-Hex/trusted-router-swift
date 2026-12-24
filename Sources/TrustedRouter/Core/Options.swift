@@ -48,6 +48,11 @@ public struct ProviderPreferences {
         ProviderPreferences(dataCollection: "deny", minimumPrivacy: "zdr")
     }
 
+    /// Requires verified inference and disallows data collection.
+    public static var verified: ProviderPreferences {
+        ProviderPreferences(dataCollection: "deny", minimumPrivacy: "verified")
+    }
+
     /// Requires confidential processing and disallows data collection.
     public static var confidential: ProviderPreferences {
         ProviderPreferences(dataCollection: "deny", minimumPrivacy: "confidential")

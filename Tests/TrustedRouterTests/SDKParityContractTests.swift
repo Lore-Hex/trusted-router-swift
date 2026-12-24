@@ -85,6 +85,10 @@ final class SDKParityContractTests: XCTestCase {
 
     func testProviderPreferencesAreExactAndComposable() {
         XCTAssertEqual(
+            ProviderPreferences.verified.value as NSDictionary,
+            ["min_privacy": "verified", "data_collection": "deny"] as NSDictionary
+        )
+        XCTAssertEqual(
             ProviderPreferences.zeroDataRetention.value as NSDictionary,
             ["min_privacy": "zdr", "data_collection": "deny"] as NSDictionary
         )
