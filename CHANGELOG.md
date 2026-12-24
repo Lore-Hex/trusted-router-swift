@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.
+
 ## 0.9.0 — 2026-09-20
 
 - Receipt verification now fails closed: every verification requires a
