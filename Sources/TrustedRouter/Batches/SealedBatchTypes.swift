@@ -18,7 +18,8 @@ public enum SealedBatchState: String, Sendable {
     case sealed
     /// The gateway signed that it accepted the batch.
     case accepted
-    /// The gateway signed that it refused the batch, and nothing was found of it.
+    /// An instance of the gateway signed that it refused the batch, and a read
+    /// then found nothing signed of it. The batch may exist all the same.
     case refused
 }
 
@@ -38,9 +39,9 @@ public struct SealedBatchUsage: Sendable, Equatable {
 public struct SealedBatchSummary: Sendable, Equatable {
     /// How a job ended.
     public enum Status: String, Sendable, CaseIterable {
-        /// Every request has an answer of its own.
+        /// Every request has an answer of its own, which can be an error.
         case completed
-        /// The time for running was over before every request had run.
+        /// When the job was ended, at least one request had no kept answer.
         case expired
         /// The job was cancelled.
         case cancelled
@@ -95,18 +96,19 @@ public struct SealedBatchResult: Sendable, Equatable, CustomStringConvertible, C
     CustomReflectable {
     /// The request's position, from 0.
     public let index: Int
-    /// Your own name for the request. It is nil when the opened answer is not
-    /// JSON, or has more than 256 levels of objects and lists or 32 million
-    /// values. `plaintext` has it all the same.
+    /// Your own name for the request, as its answer gives it. It is nil for an
+    /// answer that is not JSON, or that has more than 256 objects and lists in
+    /// one another (empty ones count) or 32 million values: `plaintext` has the
+    /// answer all the same.
     public let customId: String?
     /// The endpoint's response, when the request succeeded. It is nil too for an
-    /// answer that is not JSON or goes beyond what `customId` says, and
-    /// `plaintext` has it all the same. Two names of one object that differ only
-    /// in their Unicode form are one in a Swift dictionary: `plaintext` has both.
+    /// answer that is not JSON or goes beyond what `customId` says: `plaintext`
+    /// has the answer all the same. Two names of one object that differ only in
+    /// their Unicode form are one in a Swift dictionary: `plaintext` has both.
     public let response: JSONValue?
     /// What went wrong, when the request failed. It is nil too for an answer
-    /// that is not JSON or goes beyond what `customId` says, and `plaintext` has
-    /// it all the same.
+    /// that is not JSON or goes beyond what `customId` says: `plaintext` has the
+    /// answer all the same.
     public let error: JSONValue?
     /// Names the run of a Pool order that gave the answer. Otherwise it is empty.
     public let run: String

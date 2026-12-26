@@ -5,7 +5,7 @@ import Foundation
 ///
 /// A job keeps to its own batch: every call reads the job file again, and ends
 /// with an error if the file now holds another one. Printing a job shows its id
-/// and nothing that its file holds.
+/// alone.
 public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     /// The batch's id.
     public let id: String
@@ -48,8 +48,8 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
     /// its signed summary alone is, and the status is that summary's. Whether
     /// the answers are all there, and verify, is for ``results(timeout:)``.
     ///
-    /// - Parameter timeout: Seconds within which another request may start. The
-    ///   first one is always made, and one under way is not cut short.
+    /// - Parameter timeout: Seconds within which another request may start. It
+    ///   neither stops the first one nor cuts short one under way.
     public func refresh(timeout: TimeInterval = 60) async throws -> SealedBatchStatus {
         try await call(timeout).refresh(place, id, history)
     }
@@ -79,8 +79,9 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
     /// The job is read when the first answer is asked for. Nothing is given
     /// before the signed summary and the whole set of answers have passed their
     /// checks. An answer that then does not open ends the sequence with
-    /// ``SealedCheckError`` (check 4). An error of your own `decapsulate` comes
-    /// as it is. Answers are opened one at a time.
+    /// ``SealedCheckError`` (check 4). What your own `decapsulate` throws ends it
+    /// as it is, and a shared secret that is not 32 bytes long ends it with the
+    /// reason `invalid_shared_secret`. Answers are opened one at a time.
     ///
     /// - Parameter timeout: Seconds within which another request for the answers may start.
     public func results(timeout: TimeInterval = 60) -> SealedBatchResults {
@@ -98,7 +99,7 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
         return try SealedCall.verify(Array(saved), place, id, files)
     }
 
-    /// The job's id. Nothing of its file is shown.
+    /// The job's id. Nothing else of its file is shown.
     public var description: String { "SealedBatchJob(id: \(id))" }
     /// The same as `description`.
     public var debugDescription: String { description }
@@ -108,7 +109,7 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
 
 /// The answers of a finished job, in the order of its requests. ``SealedBatchJob/results(timeout:)`` gives them.
 ///
-/// Each iteration reads the job once, at its first answer.
+/// Each iteration reads the job anew, when its first answer is asked for.
 public struct SealedBatchResults: AsyncSequence, Sendable {
     /// One answer, verified and opened.
     public typealias Element = SealedBatchResult

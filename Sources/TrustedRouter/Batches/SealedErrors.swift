@@ -13,8 +13,9 @@ import Foundation
 // These errors are a family of their own, under SealedBatchError. They are not
 // TrustedRouterError. A job file or a body that cannot be read is a
 // SealedJobFileError. A call can also throw what is not about the batch:
-// CancellationError when its task was cancelled, and POSIXError for what the
-// system cannot write.
+// CancellationError when its task was cancelled, POSIXError for a file that the
+// system cannot write or a folder that it cannot find, and what the caller's own
+// result key throws.
 
 /// What a read found of the batch that a job made with `replaces` replaces.
 public struct ReplacedBatch: Sendable, Equatable {
@@ -33,6 +34,7 @@ public struct ReplacedBatch: Sendable, Equatable {
     /// Its job file, as `replaces` named it.
     public let jobFile: String
     /// Something that its epoch signed was found, so that batch was accepted.
+    /// False settles nothing.
     public let accepted: Bool
     /// Its job file is still there. That batch's answers open with the result
     /// key that this file was made with, and with no other.
@@ -114,7 +116,9 @@ public final class SealedCryptoUnavailableError: SealedBatchError, @unchecked Se
     }
 }
 
-/// The sealing key could not be got or checked, so nothing was sealed or sent.
+/// The sealing key could not be got or checked: nothing was sealed, no batch was
+/// sent, and neither file was published. An empty temporary file can stay when it
+/// cannot be removed.
 public final class SealingKeyError: SealedBatchError, @unchecked Sendable {
     /// The step of the check that refused: 1 the answer that carries the key,
     /// 2 the attestation token, 3 the token's binding to the key document,
@@ -164,7 +168,8 @@ public enum SealedCreateOutcome: String, Sendable {
     case stopped
 }
 
-/// An encrypted create that did not end accepted. The job file stays where it is.
+/// An encrypted create that did not end accepted. The library leaves the job
+/// file where it is.
 public class SealedCreateError: SealedBatchError, @unchecked Sendable {
     /// What is known of the batch.
     public let outcome: SealedCreateOutcome
@@ -231,8 +236,8 @@ public final class SealedRequestRejectedError: SealedCreateError, @unchecked Sen
 
 /// The gateway does not take encrypted batches from this account: it answered
 /// the `seal` block in the first attempt of a new create as it answers an
-/// unknown field. After an attempt that had no answer, and for a stored body,
-/// the same answer settles nothing: that is a ``SealedCreateUncertainError``.
+/// unknown field. If the body may have been sent before, the same answer settles
+/// nothing: that is a ``SealedCreateUncertainError``.
 public final class SealedBatchesNotTakenError: SealedCreateError, @unchecked Sendable {
     init(_ message: String, reason: String, jobFile: String?, statusCode: Int? = nil) {
         super.init(message, reason: reason, outcome: .notTaken, jobFile: jobFile, statusCode: statusCode)
@@ -247,7 +252,7 @@ public enum SealedReadOutcome: String, Sendable {
     case expired
     /// The gateway lost the key of the batch before it ended.
     case keyLost = "key_lost"
-    /// Nothing is known under the batch's id.
+    /// The gateway says that it has no such batch, which nothing signs.
     case notFound = "not_found"
     /// The batch has not finished.
     case notFinished = "not_finished"

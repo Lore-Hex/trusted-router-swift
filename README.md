@@ -159,9 +159,9 @@ machine. The gateway's attested enclave sends it, encrypted, to a confidential
 provider, and each answer comes back encrypted to a key that only you hold.
 
 While the gateway does not take sealed batches from your account, the first attempt of
-a new `create` ends with `SealedBatchesNotTakenError`. After an attempt that had no
-answer, and for a stored body that is sent again, the same answer settles nothing, and
-the error is `SealedCreateUncertainError` (below).
+a new `create` ends with `SealedBatchesNotTakenError`. If the body may have been sent
+before (by an earlier attempt, say, or as a stored body), the same answer settles
+nothing, and the error is `SealedCreateUncertainError` (below).
 
 Every batch says how it is protected, in its `sealed` field:
 
@@ -239,8 +239,10 @@ the library made, it holds the key's private seed in the clear: whoever has the
 file can read the answers, and without it nobody can. Keep it where your secrets
 live; the library never prints the seed and never puts it in an error. For a key
 that you pass in as `resultKey`, the job file keeps only its name and public half.
-Both files are readable by you only (mode 0600). The Python, JavaScript and Go
-clients use the same file, so a job with an X25519 result key, as every job made
+Both files are made with mode 0600, for their owner. A call that is broken off can
+leave a temporary file beside them, whose name begins with a dot and ends with
+`.tmp`: it can hold what the job file holds, the seed too. The Python, JavaScript and
+Go clients use the same file, so a job with an X25519 result key, as every job made
 here has, can be handed from one client to another.
 
 **In an app, choose the folder.** A relative path starts in the folder that the
@@ -266,21 +268,22 @@ gone with the device: without the job file nobody can open the answers. The priv
 half of a `resultKey` that you keep elsewhere is in neither file.
 
 Let one program at a time work on a job file. Each change is made to what the file
-says at that moment, so an acceptance or a receipt that another program saved is
-kept, but nothing locks the file.
+says at that moment, but nothing locks the file: what another program saves at the
+same time can be lost.
 
 Before it sends the batch, `create` syncs the folder of the files to its disk. If
 that fails, the call does not send the batch (`folder_not_synced`). The anonymous
 requests for the sealing key and its evidence can have gone out by then. Once the
-batch has been sent, a failed sync ends nothing: the answer is written to the job
-file as always, and a crash could at most bring back the earlier file, which says
-less and nothing that is wrong. Where the system has no such sync, `create` goes on.
+batch has been sent, a folder that cannot be synced ends no call. A crash could then
+bring back the earlier job file, which says less and nothing that is wrong. Where the
+system has no such sync, `create` goes on.
 
-A file system with neither hard links nor a rename that replaces nothing can be left
-with an empty file at one of the two names, when a process ends while its `create`
-puts the files in place. Every call that is given an empty job file says so
-(`job_file_empty`), whether or not there is a body beside it. An empty body alone is
-noticed by a new `create` only: to every other call there is no job file
+On a file system with neither hard links nor a rename that replaces nothing, a
+`create` that is broken off while it puts the files in place can leave an empty file
+at one of the two names. A call that is given an empty job file says so
+(`job_file_empty`), whether or not there is a body beside it. A job that is open
+already, and finds its file empty, says `job_file_invalid`. An empty body without a
+job file is noticed by a new `create`; to the other calls there is no job file
 (`job_file_missing`). What an empty file means only you can know. If a new batch was
 being made at that name when its process ended, and nothing else has touched the file,
 nothing of that batch was sent, and both names can go. If the file may ever have held a
@@ -289,15 +292,16 @@ and look for a copy first.
 
 What each call checks before it returns anything:
 
-- `create` returns the job once something that the key's epoch signed for the
-  batch verifies (its receipt, as a rule); the job file then says `accepted`.
+- `create` returns the job once the job file says `accepted`: something that the
+  key's epoch signed for the batch has verified (its receipt, as a rule).
 - `refresh()` of a running job checks the receipt in the answer, and
   `receiptVerified` says whether it verified. `status` and `requestCounts` are as the
   gateway says them: they are not signed, and nothing checks them. Once the job has
   ended, the signed final summary alone is checked, and `status` is the summary's.
   Use `summary.count`, `summary.completed` and `summary.failed` for verified counts.
-- `wait(timeout:)` refreshes until a final summary verifies, and gives that
-  status. Like `refresh()` it does not say whether the set of answers is complete.
+- `wait(timeout:)` refreshes while the job runs, and gives the status of the final
+  summary that verified. Like `refresh()` it does not say whether the set of answers
+  is complete.
 - `results()` gives nothing until the summary and the whole set of answers have
   passed their checks; each answer is opened as it is given.
 - `verify(_:)` makes those checks, without the network, on the answer to a read
@@ -311,38 +315,48 @@ without an error code that the library can read, one with the code
 `sealing_key_unknown`, and one with the code `sealing_key_expired` in which no refusal
 verifies. Any other `409` ends the create. After a refusal that verifies, the library
 first looks for the batch by its ID, since an earlier attempt may have got through.
-The first attempt is always made, and one under way is not cut short.
+`timeout` neither stops the first attempt nor cuts short one under way.
 
 The library never seals the same requests a second time by itself. If the outcome
-stays unknown, `SealedCreateUncertainError` says that **the batch may exist**, and
-both files stay.
+stays unknown, `SealedCreateUncertainError` says that **the batch may exist**, and the
+library removes neither file.
 
-Cancelling the task ends a call at once, whatever it waits for, with
-`CancellationError`, and the library sends nothing more for it. (An update of the
-Sigstore root that is under way goes on, since all calls share it.) A call that has
-what it needs by then still returns it, and an acceptance that is known is always kept
-in the job file. A create that had gone out may exist too, and its files stay.
+If the task is cancelled while a call waits (for the gateway, a pause or your own
+`resultKey`), the call ends at once with `CancellationError`, and the library sends
+nothing more for it. (An update of the Sigstore root that is under way goes on, since
+all calls share it.) A call that has what it needs by then still returns it. A batch
+whose create had gone out may exist all the same.
+
+Cancelling does not interrupt the recording of an acceptance that was verified. When
+that write fails, cancelled or not, the call ends with the system's error and the job
+file keeps its earlier state. Keep the files then, and once the folder can be written
+again, call `refresh()` or `create(jobFile:)`.
 
 If a batch may exist,
 
-- `create(jobFile:)` alone sends the stored body again,
+- `create(jobFile:)` sends the stored body again, or looks for the batch if that body
+  is gone,
 - `refresh()` of the opened job looks for the batch, or
 - `create(…, replaces: "the old job file")` seals the requests again, knowing
   that a second batch may then run and be charged beside the first.
 
 Every attempt of a create goes with the client's `apiKey`, which the batch belongs to.
-A key that only a `URLSession` of yours adds is not used (`api_key_missing`). All
-sealed calls go to the client's own `baseUrl`, without the retries, the regional
-failover and the telemetry of its other calls: the library has to know each time that
-a create was sent.
+A key that only a `URLSession` of yours adds is not used (`api_key_missing`). What a
+sealed call asks of the gateway goes to the client's own `baseUrl`, without the retries,
+the regional failover and the telemetry of the other calls: the library has to know
+each time that a create was sent.
 
-What goes wrong has an error of a family of its own, `SealedBatchError`, with a
-`reason` that is stable: `SealingKeyError` (nothing was sealed), `SealedCreateError`
-and its kinds, `SealedBatchReadError` and `SealedCheckError`. A job file or a body that
-cannot be read is a `SealedJobFileError`. Keep both files then: it may only be the
-access rights. A `POSIXError` is for what the system cannot write. An answer of the
-gateway that nothing signs is named by its code and never quoted. A request that is not
-valid is named by the signed detail that the gateway sealed to you
+What goes wrong with a batch has an error of a family of its own, `SealedBatchError`,
+with a `reason` that is stable: `SealingKeyError` (nothing was sealed),
+`SealedCreateError` and its kinds, `SealedBatchReadError` and `SealedCheckError`. A job
+file or a body that cannot be read is a `SealedJobFileError`. Keep both files then: it
+may only be the access rights. A `POSIXError` is what the system says when it cannot
+write a file, or cannot find the folder of a new one. What your own `resultKey` throws
+comes as it is.
+
+An answer of the gateway that nothing signs is not quoted: an error has its status, and
+its code if the library knows that. A request that is not valid is named by the detail
+that the gateway signed and sealed to you, if that verifies and opens
 (`SealedRequestRejectedError`). Its message can quote your request, so log `reason`
 alone.
 
@@ -371,10 +385,11 @@ Before it seals, a new `create` checks the sealing key, in six steps:
 Right before the encapsulation the clock is read again and every rule that time can
 change is applied once more, and again right after it. If that decision fails, the
 key is fetched and checked once more, except when two lists of one time differ:
-another look may show only one of them. Unless every check passes, `create` throws
-`SealingKeyError` with its `step` and `reason`: it seals nothing, leaves no file
-behind and sends no batch. At step 6 `no_preferred_epoch` means that the gateway
-offers no key to seal to just now, so try again later.
+another look may show only one of them. When a check fails, `create` throws
+`SealingKeyError` with its `step` and `reason`: nothing is sealed, no batch is sent, and
+neither file is published. An empty temporary file can stay when it cannot be removed.
+At step 6 `no_preferred_epoch` means that the gateway offers no key to seal to just now,
+so try again later.
 
 Google's key set and the lists are fetched in a session of the library's own, which
 takes no proxy and holds no credential. The system's trust store judges the hosts'
@@ -397,14 +412,15 @@ Encrypted batches have these limits in this client:
   (`sealed_model_unavailable`). A request whose body asks for one, or for web
   search, fails and is not charged. In a Pool order, `create` refuses the batch.
 - **Complete results only**, and no deletion by the owner. A read brings the whole
-  set of answers, which is held in memory while it is checked.
+  set of answers, which is held in memory while it is checked and opened.
 - **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
   body's, which is about 7.5 MiB of requests.
-- **JSON of 256 levels** at most, that is of objects and lists in one another, in a
-  request with its `custom_id` and in all that is read, with up to 4 million values in
-  an answer of the gateway and 32 million in an opened one. An opened answer beyond
-  that has no `response`, `error` or `customId`, and its `plaintext` is there all the
-  same.
+- **256 objects and lists in one another** at most, empty ones too, in a request with
+  its `custom_id` and in all JSON that is read, with up to 4 million values in an answer
+  of the gateway and 32 million in an opened one. An opened answer beyond that has no
+  `response`, `error` or `customId`, and its `plaintext` is there all the same.
+- **1,024 characters** at most in a number that the library itself has to check, in the
+  signed summary, say. The numbers in a `response` have no such limit.
 
 Unsealed batches use the plain batch API, and need none of this. They work on Linux
 too:
@@ -424,6 +440,10 @@ if case .string(let id)? = batch["id"] {
     print(try await client.batches.retrieveUnsealed(id))
 }
 ```
+
+The library sends an unsealed create once. If the call ends without a batch object (no
+answer, or one that cannot be read), the batch may have been made all the same, so do
+not simply send it again.
 
 ### Sealed Pool orders
 

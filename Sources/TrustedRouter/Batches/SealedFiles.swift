@@ -8,11 +8,12 @@ import Glibc
 import Musl
 #endif
 
-// The two files of a job on the disk. Both are created with mode 0600. A file
-// gets its name only once it is whole and synced, and nothing that is there is
-// ever replaced by a new one. All operations here are synchronous. One lock
-// keeps other calls of this process from coming between the last reading of a
-// job file and its replacement. Nothing locks the file against another process.
+// The two files of a job on the disk. Both are created with mode 0600. A new
+// file gets its name once it is whole and synced (`giveName` says where that
+// cannot be), and never takes the place of one that is there. All operations
+// here are synchronous. One lock keeps other calls of this process from coming
+// between the last reading of a job file and its replacement. Nothing locks the
+// file against another process.
 
 /// The calls of the system that a test has to come between. The library uses
 /// the system's own, and only a test makes others.

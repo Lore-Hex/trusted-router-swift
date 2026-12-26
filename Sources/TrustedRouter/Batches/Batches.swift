@@ -17,8 +17,8 @@ import Foundation
 ///
 /// **The job file is the job.** For a result key that the library made, it holds
 /// the key's private seed in the clear: whoever has the file can read the
-/// answers, and without it nobody can. Both files of a job are readable by their
-/// owner only. Let one program at a time work on a job file: nothing locks it.
+/// answers, and without it nobody can. Both files of a job are made with mode
+/// 0600. Let one program at a time work on a job file: nothing locks it.
 ///
 /// **A backup of the device holds the job file too.** To leave it out, keep job
 /// files in a folder of their own and set `URLResourceValues.isExcludedFromBackup`
@@ -46,13 +46,16 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     /// request, writes the job file and the encrypted body beside it (its name
     /// with `.body`), sends the create, checks the signed receipt, marks the job
     /// file accepted and removes the stored body. If a check of the key fails
-    /// (``SealingKeyError``), nothing is sealed, no batch is sent, and no file is
-    /// left.
+    /// (``SealingKeyError``), nothing is sealed, no batch is sent, and neither
+    /// file is published. An empty temporary file can stay when it cannot be
+    /// removed.
     ///
-    /// A create whose outcome is not known is sent again, the same bytes, while
-    /// `timeout` allows. After that ``SealedCreateUncertainError`` says that the
-    /// batch may exist, and both files stay. The library never seals the same
-    /// requests a second time by itself.
+    /// The README lists the answers after which a create is sent again, the same
+    /// bytes, while `timeout` allows. `sealed_batches_not_taken` and
+    /// `sealed_pool_unavailable` end the call at once and, after an earlier
+    /// sending, leave its outcome uncertain. ``SealedCreateUncertainError`` says
+    /// that the batch may exist, and the library removes neither file then. It
+    /// never seals the same requests a second time by itself:
     /// ``create(jobFile:resultKey:timeout:)`` sends the stored bytes again.
     ///
     /// With a `pool` the batch is an order in the Pool, with a grade as its
@@ -72,9 +75,9 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     /// `expired`. Neither costs anything.
     ///
     /// What goes wrong with the batch is a ``SealedBatchError`` of one kind or
-    /// another. An error of another family that comes after the files were
-    /// written, `CancellationError` for one, leaves both in place: the batch may
-    /// exist if an attempt was made before it.
+    /// another. An error of another family can come once the create has gone out:
+    /// `CancellationError`, or a `POSIXError` when an acceptance could not be
+    /// written down. The batch may exist then, so keep the files that are there.
     ///
     /// - Parameters:
     ///   - endpoint: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` or
@@ -93,8 +96,8 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     ///   - resultKey: A result key of your own. Without one the library makes
     ///     one, whose private seed is then in the job file.
     ///   - timeout: Seconds within which another attempt may start, counted from
-    ///     the first one. The first one is always made, and one under way is not
-    ///     cut short.
+    ///     the first one. It neither stops the first one nor cuts short one
+    ///     under way.
     public func create(
         endpoint: String, model: String, requests: [BatchRequest], jobFile: String, pool: BatchPool? = nil,
         keepCustomIds: Bool = true, replaces: String? = nil, resultKey: (any ExternalResultKey)? = nil,
@@ -117,14 +120,15 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     ///
     /// Nothing is sealed, and the sealing key is not looked at again. A job that
     /// is accepted already is given as it is. When the stored body is gone, the
-    /// batch is read by its id instead.
+    /// batch is looked for by its id instead.
     ///
     /// - Parameters:
     ///   - jobFile: Its path. A relative one starts in the folder that the
     ///     process is in when the call begins.
     ///   - resultKey: The job's result key, when it is kept elsewhere.
     ///   - timeout: Seconds within which another attempt may start, counted from
-    ///     the first one. The first one is always made.
+    ///     the first one. It neither stops the first one nor cuts short one
+    ///     under way.
     public func create(
         jobFile: String, resultKey: (any ExternalResultKey)? = nil, timeout: TimeInterval = 300
     ) async throws -> SealedBatchJob {
@@ -140,7 +144,7 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     ///   - jobFile: Its path. A relative one starts in the folder that the
     ///     process is in when the call begins.
     ///   - resultKey: The job's result key, when it is kept elsewhere. It is
-    ///     needed to open answers, and for nothing else.
+    ///     needed to open the answers.
     public func open(_ jobFile: String, resultKey: (any ExternalResultKey)? = nil) async throws -> SealedBatchJob {
         try SealedCrypto.requirePlatform()
         let place = try SealedPlace(ofJob: jobFile, whole: try SealedPlace.whole(jobFile))

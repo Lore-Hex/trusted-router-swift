@@ -142,8 +142,8 @@ extension SealedCall {
     }
 
     /// No batch is sent while a crash could still take the job's files away:
-    /// the job file alone opens what comes back. `failure` is what syncing
-    /// their folder gave.
+    /// without the job file nothing opens what comes back. `failure` is what
+    /// syncing their folder gave.
     private func requireSynced(_ failure: POSIXError?, _ place: SealedPlace, _ sent: String) throws {
         guard let failure else { return }
         throw SealedCreateError(
