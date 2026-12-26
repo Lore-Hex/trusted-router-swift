@@ -16,7 +16,7 @@ let package = Package(
     name: "MyApp",
     platforms: [.macOS(.v13)],
     dependencies: [
-        .package(url: "https://github.com/Lore-Hex/trusted-router-swift.git", from: "0.7.0")
+        .package(url: "https://github.com/Lore-Hex/trusted-router-swift.git", from: "0.9.2")
     ],
     targets: [
         .executableTarget(name: "MyApp", dependencies: [
@@ -146,6 +146,11 @@ Stable constants cover ZDR, E2E/confidential, EU, US, Socrates, Prometheus,
 Zeus, and Athena. Custom orchestration uses the same five atomic builders as
 the other SDKs: `fusionTool`, `advisorTool`, `selectorTool`, `mapReduceTool`,
 and `subagentTool`.
+
+## Batches
+
+This SDK has no calls for batches. The Python, JavaScript and Go SDKs create and
+read encrypted batches: see [the batch guide](https://trustedrouter.com/docs/batch).
 
 ## Features
 

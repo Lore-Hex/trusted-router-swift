@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.2
+
+- The README says that this SDK has no calls for batches, and that the Python,
+  JavaScript and Go SDKs create and read encrypted ones. Its install example names
+  the current version. The code is the same as in 0.9.1.
+
 ## 0.9.1
 
 - Support the `verified` privacy floor with data collection denied. The existing `confidential` spelling remains available.
