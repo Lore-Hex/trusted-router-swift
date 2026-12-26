@@ -19,14 +19,15 @@ struct SealedMachine: Sendable {
     var checker: any SealingKeyChecker
 
     static let production = SealedMachine(
-        clock: now, elapsed: passed,
-        sleep: { seconds in
-            // Every pause is bounded, so this fits.
-            try await Task.sleep(nanoseconds: UInt64(min(max(seconds, 0), 3600) * 1e9))
-        }, checker: ProductionSealingKeyChecker.shared)
+        clock: now, elapsed: passed, sleep: pause, checker: ProductionSealingKeyChecker.shared)
 
     @Sendable static func now() -> Int64 {
         Int64(exactly: Date().timeIntervalSince1970.rounded(.down)) ?? 0
+    }
+
+    /// Waits for an hour at most, so that the number always fits.
+    @Sendable static func pause(_ seconds: TimeInterval) async throws {
+        try await Task.sleep(nanoseconds: UInt64(min(max(0, seconds), 3600) * 1e9))
     }
 
     private static let begun = ContinuousClock.now

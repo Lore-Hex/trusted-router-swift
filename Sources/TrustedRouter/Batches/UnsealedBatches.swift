@@ -23,7 +23,8 @@ extension Batches {
     ) async throws -> [String: JSONValue] {
         let items = try requests.enumerated().map { index, request -> [UInt8] in
             guard let item = try request.bytes(at: index) else {
-                throw SealedFormatError("create_too_large", "one request alone exceeds the create's 10 MiB", index: index)
+                throw SealedFormatError(
+                    "create_too_large", "one request alone exceeds the create's 10 MiB", index: index)
             }
             return item
         }

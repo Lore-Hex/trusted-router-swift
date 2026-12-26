@@ -74,7 +74,7 @@ func within<Value: Sendable>(
         defer { group.cancelAll() }
         group.addTask { try await work() }
         group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            try await SealedMachine.pause(seconds)
             return nil
         }
         return try await group.next() ?? nil

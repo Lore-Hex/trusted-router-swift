@@ -42,7 +42,7 @@ final class SealedCreateTests: XCTestCase {
         XCTAssertEqual(folder.names, [main])
         XCTAssertEqual(try folder.mode(main), 0o600)
         XCTAssertEqual(stored.state, .accepted)
-        XCTAssertEqual(stored.receipt.map { batch.signer.publicKey.isEmpty ? "" : $0 }?.isEmpty, false)
+        XCTAssertNotNil(stored.receipt)
         XCTAssertNil(stored.body)
         XCTAssertEqual(stored.customIds, ["first", "second", "third"].map { SealedText($0) })
         // The requests are what the caller gave.

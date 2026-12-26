@@ -432,7 +432,7 @@ struct SealedFiles: Sendable {
     func readRegularFile(_ file: String, limit: Int) -> Reading {
         do {
             let named = try SealedFileInfo(named: file)
-            guard named.isRegular else { return .unfit }
+            guard named.isRegular, named.size >= 0 else { return .unfit }
             guard named.size <= Int64(limit) else { return .tooLarge }
             return try readOpened(file, named, size: Int(named.size))
         } catch {
