@@ -125,5 +125,27 @@ final class SealedDepthTests: XCTestCase {
             XCTAssertEqual(shape.levels(of: results.first?.response), levels, "\(shape)")
         }
     }
+
+    /// An answer of one level more has its bytes all the same. An empty list or object is a level too.
+    func testAnAnswerOfOneLevelMoreHasItsPlaintextAllTheSame() async throws {
+        for middle in ["1", "[]", "{}"] {
+            // The answer itself is an object, which is the first level.
+            let most = SealedJSON.maxDepth - (middle == "1" ? 1 : 2)
+            for lists in [most, most + 1] {
+                let world = try SealedWorld(self)
+                let job = try await world.create(requests: [BatchRequest(customId: "a", body: ["v": 1])])
+                let batch = try XCTUnwrap(world.gateway.jobs.first)
+                let given = "{\"custom_id\":\"a\",\"response\":" + String(repeating: "[", count: lists) + middle
+                    + String(repeating: "]", count: lists) + "}"
+                let answer = try world.gateway.answer(batch, 0, plaintext: given)
+                world.gateway.nextRead(try world.gateway.finished(batch, answers: [answer]))
+                let results = try await all(job.results())
+                let result = try XCTUnwrap(results.first)
+                XCTAssertEqual(String(decoding: result.plaintext, as: UTF8.self), given)
+                XCTAssertEqual(result.customId, lists == most ? "a" : nil, "\(lists) lists around \(middle)")
+                XCTAssertEqual(result.response == nil, lists != most, "\(lists) lists around \(middle)")
+            }
+        }
+    }
     #endif
 }

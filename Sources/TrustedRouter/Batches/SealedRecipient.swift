@@ -14,7 +14,7 @@ public protocol ExternalResultKey: Sendable {
     /// Your own name for the key, which the job file keeps.
     var name: String { get }
     /// The KEM's shared secret, 32 bytes, for an encapsulation (`Decap` of
-    /// RFC 9180, section 4.1).
+    /// RFC 9180, section 4.1). What this throws ends the call as it is.
     func decapsulate(_ enc: Data) async throws -> Data
 }
 
@@ -42,31 +42,34 @@ enum SealedRecipient {
     static func opens(_ suite: SealedSuite, seed: [UInt8]) throws -> SealedOpen {
         try require(suite)
         let privateHalf = try SealedHPKE.privateHalf(seed: seed)
-        return { enc, info, ciphertext in
-            do {
-                let shared = try SealedHPKE.decapsulate(enc, privateHalf: privateHalf)
-                return try SealedHPKE.open(shared: shared, info: info, aad: [], ciphertext)
-            } catch is SealedCryptoFailure {
-                throw SealedFormatError("hpke_open")
+        return { enc in
+            { info, ciphertext in
+                try message(info, ciphertext) { try SealedHPKE.decapsulate(enc, privateHalf: privateHalf) }
             }
         }
     }
 
-    /// What the caller's key throws is the caller's own error, and goes on as it is.
     static func opens(_ external: any ExternalResultKey) throws -> SealedOpen {
         try require(try SealedSuite.named(external.suite))
-        return { enc, info, ciphertext in
-            let shared = try await unlessCancelled { try await external.decapsulate(Data(enc)) }
-            guard shared.count == 32 else {
+        return { enc in
+            let given = try await unlessCancelled { try await external.decapsulate(Data(enc)) }
+            guard given.count == 32 else {
                 throw SealedBatchError(
                     message: "decapsulate must return the KEM's shared secret, 32 bytes",
                     reason: "invalid_shared_secret")
             }
-            do {
-                return try SealedHPKE.open(shared: Array(shared), info: info, aad: [], ciphertext)
-            } catch is SealedCryptoFailure {
-                throw SealedFormatError("hpke_open")
-            }
+            let shared = Array(given)
+            return { info, ciphertext in try message(info, ciphertext) { shared } }
+        }
+    }
+
+    private static func message(
+        _ info: [UInt8], _ ciphertext: [UInt8], _ shared: () throws -> [UInt8]
+    ) throws -> [UInt8] {
+        do {
+            return try SealedHPKE.open(shared: try shared(), info: info, aad: [], ciphertext)
+        } catch is SealedCryptoFailure {
+            throw SealedFormatError("hpke_open")
         }
     }
 }

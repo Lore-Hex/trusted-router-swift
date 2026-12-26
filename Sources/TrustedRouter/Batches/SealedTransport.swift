@@ -103,7 +103,7 @@ extension TrustedRouter {
 /// One request and its answer, read no further than its limit. Nothing here
 /// makes another request: a redirect is an answer, and so is a demand for
 /// credentials.
-final class SealedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class SealedExchange: NSObject, URLSessionDataDelegate, ContentNotShown, @unchecked Sendable {
     /// Which answers' bodies are read. Of the others only the status counts.
     enum Reads: Sendable {
         case every

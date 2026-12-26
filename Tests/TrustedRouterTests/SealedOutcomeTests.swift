@@ -95,7 +95,7 @@ final class SealedOutcomeTests: XCTestCase {
         let world = try SealedWorld(self)
         world.gateway.nextCreate(lost)
         let error = await uncertain("no_answer") { try await world.create(timeout: 0) }
-        XCTAssertTrue(error?.message.contains("The batch may exist and may be running. The job file is kept as it is with the stored body: create it again from the job file (the same bytes), refresh it, or seal the requests again with `replaces` (then a second batch may run and be charged beside the first).") == true)
+        XCTAssertTrue(error?.message.contains("The batch may exist and may be running. The job file and the stored body are kept: create it again from the job file (the same bytes), refresh it, or seal the requests again with `replaces` (then a second batch may run and be charged beside the first).") == true)
     }
 
     func testAPauseDoublesUpTo30SecondsAndNoneIsMadeThatWouldEndAfterTheTimeAllowed() async throws {
@@ -320,6 +320,38 @@ final class SealedOutcomeTests: XCTestCase {
             // Whatever it throws once it is cancelled is not what the caller gets.
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { throw URLError(.unknown) }
             return Data()
+        }
+    }
+
+    /// A result key that is kept elsewhere, whose holder throws, or gives something else than the shared secret.
+    private struct Refusing: ExternalResultKey {
+        let suite = SealedVectors.x25519
+        let publicKey = Data(SealedHolder().publicHalf)
+        let name = "unit slot"
+        let given: @Sendable () throws -> Data
+        func decapsulate(_ enc: Data) async throws -> Data { try given() }
+    }
+
+    func testWhatTheCallersKeyThrowsAtADetailEndsTheCreateAsItIsWhateverItsType() async throws {
+        for error in [SealedFormatError("unit"), SealedJobFileError("unit", reason: "unit")] {
+            let world = try SealedWorld(self)
+            let (gateway, detail) = (world.gateway, self.detail)
+            gateway.nextCreate { try gateway.detail($0, detail) }
+            do {
+                _ = try await world.create(resultKey: Refusing { throw error })
+                XCTFail("made")
+            } catch let thrown {
+                XCTAssertTrue((thrown as? SealedBatchError) === error, "\(thrown)")
+            }
+            assertKept(world)
+        }
+        // What is no shared secret has an error of its own. With another batch's the detail does not open.
+        for (length, reason) in [(31, "invalid_shared_secret"), (32, "detail_unverified")] {
+            let world = try SealedWorld(self)
+            let (gateway, detail) = (world.gateway, self.detail)
+            gateway.nextCreate { try gateway.detail($0, detail) }
+            await refused(reason) { try await world.create(resultKey: Refusing { Data(count: length) }) }
+            assertKept(world)
         }
     }
 

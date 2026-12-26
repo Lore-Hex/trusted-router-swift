@@ -94,12 +94,13 @@ enum SealedResults {
         return (checked.summary, sorted)
     }
 
-    /// Check 4.
+    /// Check 4. What a result key of the caller's throws comes before it.
     static func open(
         _ answer: SealedReturnedAnswer, _ view: SealedBatchView, _ open: SealedOpen
     ) async throws -> [UInt8] {
+        let message = try await open(answer.enc)
         do {
-            return try await open(answer.enc, try SealedMessages.answerInfo(place(answer, view)), answer.ciphertext)
+            return try message(try SealedMessages.answerInfo(place(answer, view)), answer.ciphertext)
         } catch is SealedFormatError {
             throw SealedCheckError(check: 4, "answer_open", index: Int(clamping: answer.index))
         }

@@ -221,22 +221,32 @@ final class SealedCreateTests: XCTestCase {
     func testEveryCaseOfTheSharedKeyChecksThroughACreate() async throws {
         var sent = 0
         try await runVectors("sealing-document.json", sets: ["cases": runsWhole { [self] entry in
-            let (world, checker) = (try SealedWorld(self), try VectorChecker(entry))
+            let (world, checker, senders) = (try SealedWorld(self), try VectorChecker(entry), SealedCounter())
             world.time.unix = VectorChecker.now
             world.checker = checker
+            world.onSender = { senders.next() }
             world.gateway.nextKey { _ in StandInAnswer(200, checker.answer) }
             world.gateway.nextCreate(unknownSeal)
             let (expect, name) = (entry["expect"], entry["variant"].text)
             guard expect["accepted"].flag else {
                 await refused(expect["check"].number, VectorChecker.reason(expect), name) { try await world.create() }
+                XCTAssertEqual(senders.count, 0, name)
                 return assertNothingMade(world, asked: [keyPath])
             }
             sent += 1
             await createError(
                 "sealed_batches_not_taken", .notTaken, status: 400, as: SealedBatchesNotTakenError.self
             ) { try await world.create() }
+            XCTAssertEqual(senders.count, 1, name)
             XCTAssertEqual(world.gateway.asked, [keyPath, createPath], name)
             XCTAssertEqual(world.folder.names, [bodyFile, main], name)
+            // What was sent is what is on the disk, and the job file keeps the evidence that was checked.
+            XCTAssertEqual(world.gateway.seen.last?.body, try world.folder.bytes(bodyFile), name)
+            let (stored, answer) = (try world.stored(), try XCTUnwrap(SealedJSON.read(checker.answer)).value)
+            XCTAssertEqual(stored.epoch.id, expect["epoch_id"].text, name)
+            XCTAssertEqual(stored.evidence, SealedKeyEvidence(
+                document: try answer.checkedBytes("document"), att: try XCTUnwrap(answer["att"]?.string),
+                custodyList: checker.pair.raw, custodyBundle: checker.pair.bundle), name)
         }])
         XCTAssertEqual(sent, 11)
     }
@@ -312,20 +322,32 @@ final class SealedCreateTests: XCTestCase {
     }
 
     func testTheClockIsReadAfreshRightBeforeTheEncapsulationAndOnceMoreRightAfterIt() async throws {
-        // The reading, counted from each check's own, at which the token's time is over.
-        for (late, readings) in [(1, 4), (2, 6)] {
+        // The reading, counted from each check's own, at which the token's time is over: none, that before the
+        // encapsulation, or that after it. And after how many readings an encapsulation was made.
+        for (late, readings, made) in [(nil, 3, [2]), (1, 4, []), (2, 6, [2, 5])] as [(Int?, Int, [Int])] {
             let world = try SealedWorld(self)
+            let (read, senders) = (SealedCounter(), Seen<Int>())
+            world.onSender = { senders.add(read.count) }
             var machine = world.machine()
-            let read = SealedCounter()
-            machine.clock = { read.next() % (late + 1) == late ? unitNow + 3601 : unitNow }
+            machine.clock = {
+                let place = read.next()
+                return late.map { place % ($0 + 1) == $0 } == true ? unitNow + 3601 : unitNow
+            }
             let batches = Batches(try world.client(), leavingProductionTrustForTests: machine)
-            await refused(2, "token_expired") {
+            let create = {
                 try await batches.create(
                     endpoint: "/v1/chat/completions", model: "unit/model", requests: unitRequests,
                     jobFile: world.folder.file(self.main))
             }
+            if late == nil {
+                _ = try await create()
+                XCTAssertEqual(world.gateway.asked, [keyPath, createPath])
+            } else {
+                await refused(2, "token_expired") { try await create() }
+                assertNothingMade(world, asked: [keyPath, keyPath])
+            }
             XCTAssertEqual(read.count, readings)
-            assertNothingMade(world, asked: [keyPath, keyPath])
+            XCTAssertEqual(senders.all, made)
         }
     }
 

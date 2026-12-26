@@ -231,15 +231,27 @@ extension SealedJobRecord {
         _ value: SealedValue, _ header: SealedHeader?
     ) throws -> (endpoint: String, model: String, count: Int) {
         guard let endpoint = value["endpoint"]?.string, let model = value["model"]?.string,
-              let count = value["count"]?.spelledInteger.flatMap({ Int(exactly: $0) }) else {
-            throw refused("endpoint, model and count must be strings and a whole number")
-        }
+              let count = value["count"]?.spelledInteger else { throw notARequest }
         // By their bytes: Swift calls some other letters equal to one of ASCII.
-        if let header,
-           !endpoint.isSame(as: header.endpoint) || !model.isSame(as: header.model) || count != header.count {
-            throw mismatch("the endpoint, model or count is not the header's")
+        if let header, !endpoint.isSame(as: header.endpoint) || !model.isSame(as: header.model) {
+            throw notTheHeaders
         }
-        return (endpoint.string, model.string, count)
+        return (endpoint.string, model.string, try narrowed(count, header: header?.count))
+    }
+
+    private static var notARequest: SealedJobFileError {
+        refused("endpoint, model and count must be strings and a whole number")
+    }
+
+    private static var notTheHeaders: SealedJobFileError {
+        mismatch("the endpoint, model or count is not the header's")
+    }
+
+    /// The number of requests, held against the header's before it is narrowed: an `Int` has 32 bits on a watch.
+    static func narrowed<Count: FixedWidthInteger>(_ count: Int64, header: Count?) throws -> Count {
+        if let header, count != Int64(clamping: header) { throw notTheHeaders }
+        guard let narrowed = Count(exactly: count) else { throw notARequest }
+        return narrowed
     }
 
     private static func bareName(_ value: SealedValue) throws -> SealedText {

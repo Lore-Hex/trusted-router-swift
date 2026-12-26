@@ -492,6 +492,44 @@ final class SealedCreateFilesTests: XCTestCase {
         }
     }
 
+    /// And what that job replaces is what its file says then.
+    func testTheLastReadingOfTheJobFileDecidesWhatTheJobReplaces() async throws {
+        for isNew in [true, false] {
+            for staysNamed in [true, false] {
+                let world = try SealedWorld(self)
+                let (gateway, folder, first) = (world.gateway, world.folder, "first.sealed.json")
+                _ = try world.files(first, known: false)
+                let old = try world.stored(first)
+                if !isNew {
+                    _ = try world.files(known: false, replaces: SealedJobRecord.Replaces(
+                        batchId: old.batchId, header: old.header, enc: old.enc, epochId: old.epoch.id,
+                        resultSigningKey: old.epoch.resultSigningKey, jobFile: SealedText(folder.file(first))))
+                }
+                let (main, file, body) = (self.main, folder.file(self.main), folder.file(bodyFile))
+                var calls = SealedFileCalls()
+                let replace = calls.replace
+                calls.replace = { from, to in
+                    defer {
+                        // The body goes last, over a private name.
+                        if from == body, !staysNamed, var now = try? world.stored(main) {
+                            now.replaces = nil
+                            try? Data(now.encoded()).write(to: URL(fileURLWithPath: file))
+                        }
+                    }
+                    return replace(from, to)
+                }
+                let job = try await (isNew ? world.create(replaces: first, files: calls) : world.resend(files: calls))
+                XCTAssertEqual(try world.stored().replaces?.batchId, staysNamed ? old.batchId : nil)
+                gateway.forget()
+                let status = try await job.refresh()
+                XCTAssertEqual(status.replaced?.batchId, staysNamed ? old.batchId : nil)
+                XCTAssertEqual(
+                    gateway.asked, ["GET /api/beta/batches/\(job.id)"]
+                        + (staysNamed ? ["GET /api/beta/batches/\(old.batchId)"] : []))
+            }
+        }
+    }
+
     func testABodyThatIsReplacedWhileItsJobIsAcceptedStays() async throws {
         // Other bytes, and the same bytes in another file.
         for isCopy in [false, true] {

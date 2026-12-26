@@ -15,7 +15,7 @@ import Foundation
 //                       those are the bytes it checks.
 
 /// Checks the values of an object and writes them in their one spelling.
-struct SealedWriter {
+struct SealedWriter: ContentNotShown {
     /// Take the members in any order, the last of a name, as an API answer has them.
     let anyOrder: Bool
     /// False counts the bytes and does not keep them: an answer can be large.
@@ -444,9 +444,10 @@ enum SealedAnswers {
 
     // MARK: - The plaintext of a validation error's detail
 
-    struct Detail: Sendable, Equatable {
+    struct Detail: Sendable, Equatable, ContentNotShown {
         let index: Int
         let rule: String
+        /// It can quote the request.
         let message: String
     }
 

@@ -70,14 +70,23 @@ final class SealedJSONTests: XCTestCase {
         for text in ["1.0", "1e0", "10E-1", "9007199254740993", "123456789012345678901234567890", "\"1\"", "true", "null"] {
             XCTAssertNil(number(text)?.spelledInteger, text)
         }
+        // Too large is no number of a field. Too far below zero is one below zero.
+        let long = String(repeating: "9", count: 400)
+        XCTAssertNil(number(long)?.spelledInteger)
+        XCTAssertEqual(number("-9223372036854775808")?.spelledInteger, .min)
+        for text in ["-9223372036854775809", "-" + long] { XCTAssertEqual(number(text)?.spelledInteger, .min, text) }
+        for text in ["-1.5", "-1e3", "-\(long).5", "-\(long)e1"] { XCTAssertNil(number(text)?.spelledInteger, text) }
         XCTAssertEqual(number("1.0")?.wholeNumber, 1)
         XCTAssertEqual(number("10E-1")?.wholeNumber, 1)
         for text in ["0.5", "1e400", "-1e400", "1e19", "\"1\"", "false", "[1]"] {
             XCTAssertNil(number(text)?.wholeNumber, text)
         }
-        // A number of any length is JSON, and one of more than 1,024 digits is no field's value.
-        XCTAssertEqual(number(String(repeating: "1", count: 2000))?.number, nil)
-        XCTAssertNotNil(number(String(repeating: "1", count: 300))?.number)
+        // A number of any length is JSON, and one of more than 1,024 characters is no field's value.
+        let zeros = { (count: Int) in "1." + String(repeating: "0", count: count) }
+        XCTAssertEqual(number(zeros(1022))?.wholeNumber, 1)
+        XCTAssertNotNil(number(zeros(1023)))
+        XCTAssertNil(number(zeros(1023))?.number)
+        XCTAssertEqual(number(zeros(1023))?.publicValue, .integer(1))
     }
 
     func testHalfASurrogatePairIsKeptAndShownAsAReplacement() throws {
@@ -153,12 +162,21 @@ final class SealedJSONTests: XCTestCase {
         XCTAssertNil(read(nested(SealedJSON.maxDepth + 1)))
         XCTAssertNil(read(nested(200_000)))
         XCTAssertNil(read(String(repeating: "{\"a\":", count: 200_000)))
+        // An empty list or object is a level like any other.
+        for empty in ["[]", "{}", "[ ]", "{\n}"] {
+            let around = { (depth: Int) in String(repeating: "[", count: depth) + empty + String(repeating: "]", count: depth) }
+            XCTAssertNotNil(read(around(SealedJSON.maxDepth - 1)), empty)
+            XCTAssertNil(read(around(SealedJSON.maxDepth)), empty)
+        }
         let list = Array("[1,[2],3]".utf8)
         XCTAssertNotNil(SealedJSON.read(list, maxValues: 5))
         XCTAssertNil(SealedJSON.read(list, maxValues: 4))
         XCTAssertNotNil(SealedJSON.read(list, maxText: list.count))
         XCTAssertNil(SealedJSON.read(list, maxText: list.count - 1))
+        // The README gives the numbers of levels and of values.
         XCTAssertEqual(SealedJSON.maxText, 536_870_912)
+        XCTAssertEqual(SealedJSON.maxDepth, 256)
+        XCTAssertEqual([SealedJSON.maxValues, SealedJSON.maxOpenedValues], [4_000_000, 32_000_000])
     }
 
     func testThePublicForm() throws {
@@ -167,6 +185,9 @@ final class SealedJSONTests: XCTestCase {
             "a": .array([.integer(1), .number(-2.5), .bool(true), .null, .string("\u{e9}")]), "b": .object([:]),
             "c": .integer(100), "d": .number(18_446_744_073_709_551_616)
         ]))
+        // Swift's String calls these two names equal, and a dictionary has only the last.
+        let names = try XCTUnwrap(read("{\"\u{e9}\":1,\"e\u{301}\":2}")).value.publicValue
+        XCTAssertEqual(names, .object(["\u{e9}": .integer(2)]))
     }
 
     // MARK: - Made texts

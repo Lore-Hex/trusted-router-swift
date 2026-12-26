@@ -7,10 +7,15 @@ extension Batches {
     /// Makes a batch that is not encrypted on this device. No job file is written.
     ///
     /// The create goes through the client's ordinary connection. It carries no
-    /// idempotency key, so it is not sent again when its answer is lost: that
-    /// batch may exist. With a `pool` it is an order in the Pool, whose terms go
-    /// as you give them. The gateway takes no create over 10 MiB, so one request
-    /// that is longer alone is refused before anything is sent.
+    /// idempotency key, so the library sends it once. A create that ends without
+    /// a batch object (no answer, or one that cannot be read) may have made the
+    /// batch all the same, so do not simply send it again. An answer that is no
+    /// JSON object, or that has more than 256 objects and lists in one another,
+    /// cannot be read, and ends the call with a `DecodingError`.
+    ///
+    /// With a `pool` it is an order in the Pool, whose terms go as you give them.
+    /// The gateway takes no create over 10 MiB, so one request that is longer
+    /// alone is refused before anything is sent.
     ///
     /// - Parameters:
     ///   - endpoint: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` or
@@ -50,7 +55,12 @@ extension Batches {
     }
 
     /// Reads a batch that was made with `createUnsealed`, by its id. Once it has
-    /// ended, its results are in it.
+    /// ended, its results are in it. An answer that is no JSON object, or that
+    /// has more than 256 objects and lists in one another, ends the call with a
+    /// `DecodingError`.
+    ///
+    /// A create that ended without a batch object left no id to read, and may
+    /// have made the batch all the same: do not simply send it again.
     public func retrieveUnsealed(_ id: String) async throws -> [String: JSONValue] {
         // Nothing but an id goes into the path.
         guard (try? SealedForm.batchId(id)) != nil else { throw SealedBatchError.argument("not a batch id") }
@@ -62,11 +72,14 @@ extension Batches {
     private func unsealed(_ method: String, _ rest: String, _ body: Data?) async throws -> [String: JSONValue] {
         let raw: Data = try await client.request(
             method: method, path: client.apiHostRoot + SealedCall.batchesPath + rest, body: body)
+        // The text as `fetch` reads it: one byte order mark in front is dropped, and a byte that is no
+        // UTF-8 becomes U+FFFD. An answer without a text is an empty object.
+        let given = raw.starts(with: [0xEF, 0xBB, 0xBF]) ? raw.dropFirst(3) : raw
+        let text = SealedBytes.utf8(given.isEmpty ? "{}" : SealedBytes.string(given))
         // Not with JSONDecoder: it calls itself for each object and list in another one, and some
         // hundred of them take more stack than a task has, which ends the process.
-        let text = raw.isEmpty ? SealedBytes.utf8("{}") : Array(raw)
-        guard SealedJSON.isUTF8(text), let read = SealedJSON.read(text, maxValues: text.count),
-              case .object(let batch) = read.value.publicValue else {
+        guard let read = SealedJSON.read(text, maxValues: text.count), case .object(let batch) = read.value.publicValue
+        else {
             throw DecodingError.dataCorrupted(DecodingError.Context(
                 codingPath: [], debugDescription: "the answer is not a JSON object, or has more than 256 levels"))
         }

@@ -382,7 +382,7 @@ final class SealedPoolTests: XCTestCase {
     private let maybeAnEarlierOne = "an instance of the gateway takes no sealed Pool orders from this account now (400 "
         + "sealed_pool_unavailable, param pool). This body may have been sent before, and an earlier sending may have been "
         + "accepted: refresh the job first, once no other call is working on its job file. The batch may exist and may be "
-        + "running. The job file is kept as it is with the stored body: create it again from the job file (the same "
+        + "running. The job file and the stored body are kept: create it again from the job file (the same "
         + "bytes), refresh it, or seal the requests again with `replaces` (then a second batch may run and be charged "
         + "beside the first)."
 

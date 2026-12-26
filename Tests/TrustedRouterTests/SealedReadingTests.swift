@@ -551,10 +551,12 @@ final class SealedReadingTests: XCTestCase {
             ("while an answer did not open", false, 1, { throw SealedFormatError("open") })
         ] as [(String, Bool, Int, @Sendable () throws -> [UInt8])] {
             let asked = SealedCounter()
-            let job = SealedFinishedJob(view: view, answers: answers) { _, _, _ in
-                asked.next()
-                withUnsafeCurrentTask { $0?.cancel() }
-                return try opened()
+            let job = SealedFinishedJob(view: view, answers: answers) { _ in
+                { _, _ in
+                    asked.next()
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return try opened()
+                }
             }
             let task = Task {
                 if isBefore { withUnsafeCurrentTask { $0?.cancel() } }
@@ -648,6 +650,30 @@ final class SealedReadingTests: XCTestCase {
         let without = try await world.batches().open(job.jobFile)
         let error = await refused("result_key_missing") { try await self.all(without.results()) }
         XCTAssertTrue(error?.message.contains("kept elsewhere (unit hsm slot 1); pass it as resultKey") == true)
+    }
+
+    func testWhatTheCallersKeyThrowsEndsTheSequenceAsItIsWhateverItsType() async throws {
+        for error in [
+            SealedFormatError("unit"), SealedCheckError(check: 2, "unit"), SealedJobFileError("unit", reason: "unit"),
+            URLError(.userAuthenticationRequired)
+        ] as [any Error] {
+            let world = try SealedWorld(self)
+            let (job, _) = try await world.given(ended: true, resultKey: try KeptElsewhere { _ in throw error })
+            do {
+                _ = try await all(job.results())
+                XCTFail("opened")
+            } catch let thrown {
+                XCTAssertTrue((thrown as? SealedBatchError) === (error as? SealedBatchError), "\(thrown)")
+                XCTAssertEqual(thrown is URLError, error is URLError, "\(thrown)")
+            }
+        }
+        // What is no shared secret has an error of its own, and one that is another batch's is check 4's.
+        for (length, reason) in [(0, "invalid_shared_secret"), (31, "invalid_shared_secret"), (32, "answer_open")] {
+            let world = try SealedWorld(self)
+            let (job, _) = try await world.given(ended: true, resultKey: try KeptElsewhere { _ in Data(count: length) })
+            let thrown = await refused(reason) { try await self.all(job.results()) }
+            XCTAssertEqual((thrown as? SealedCheckError)?.check, length == 32 ? 4 : nil)
+        }
     }
 
     func testAJobWhoseXWingKeyIsKeptElsewhereIsFollowedAndVerifiedAndItsAnswersDoNotOpen() async throws {
@@ -748,7 +774,10 @@ final class SealedReadingTests: XCTestCase {
         XCTAssertEqual(found?.replaced?.batchId, first.batchId)
         unlink(file)
         world.gateway.nextRead(absent)
-        await readError("not_found", .notFound, "cannot be found; it alone opens", proof: true) { try await job.refresh() }
+        await readError(
+            "not_found", .notFound, "its job file (\(file)) cannot be found: put the original job file back to open that "
+                + "batch's answers, and supply its result key if that was kept elsewhere", proof: true
+        ) { try await job.refresh() }
         await readError("timeout", .timeout, "was accepted after all") { try await job.wait(timeout: 0) }
     }
 

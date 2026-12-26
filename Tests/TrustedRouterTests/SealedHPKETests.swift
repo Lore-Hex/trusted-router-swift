@@ -271,12 +271,12 @@ final class SealedHPKETests: XCTestCase {
         let open = try SealedRecipient.opens(Elsewhere { enc in
             Data(try SealedHPKE.decapsulate(Array(enc), privateHalf: key))
         })
-        let opened = try await open(sender.enc, [7], sealed)
-        XCTAssertEqual(opened, [1, 2, 3])
-        await refused("hpke_open") { try await open(sender.enc, [8], sealed) }
+        let message = try await open(sender.enc)
+        XCTAssertEqual(try message([7], sealed), [1, 2, 3])
+        refused("hpke_open") { try message([8], sealed) }
         for length in [0, 31, 33] {
             let wrong = try SealedRecipient.opens(Elsewhere { _ in Data(count: length) })
-            await refused("invalid_shared_secret") { try await wrong(sender.enc, [7], sealed) }
+            await refused("invalid_shared_secret") { try await wrong(sender.enc) }
         }
     }
 
@@ -284,7 +284,7 @@ final class SealedHPKETests: XCTestCase {
         struct Locked: Error {}
         let open = try SealedRecipient.opens(Elsewhere { _ in throw Locked() })
         do {
-            _ = try await open([], [], [])
+            _ = try await open([])
             XCTFail("opened")
         } catch is Locked {}
         refused("xwing_unavailable") { try SealedRecipient.opens(Elsewhere(suite: SealedVectors.xwing) { $0 }) }
@@ -300,7 +300,7 @@ final class SealedHPKETests: XCTestCase {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 20) { waiting.resume(returning: Data(count: 32)) }
             }
         })
-        let call = Task { try await open([], [], []) }
+        let call = Task { try await open([]) }
         await fulfillment(of: [asked], timeout: 10)
         let start = Date()
         call.cancel()

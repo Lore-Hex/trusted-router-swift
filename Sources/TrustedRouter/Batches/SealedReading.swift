@@ -236,7 +236,8 @@ extension SealedCall {
         _ error: SealedBatchError, _ report: ReplacedBatch, _ state: SealedBatchState
     ) -> SealedBatchError {
         let place = report.jobFileFound ? "its job file is \(report.jobFile)"
-            : "its job file (\(report.jobFile)) cannot be found; it alone opens that batch's answers"
+            : "its job file (\(report.jobFile)) cannot be found: put the original job file back to open that batch's "
+                + "answers, and supply its result key if that was kept elsewhere"
         error.message += report.accepted
             ? " The batch this job replaces (\(report.batchId)) was accepted after all, by something its epoch signed; "
                 + "\(place). This job's own state is still \(state.rawValue)."

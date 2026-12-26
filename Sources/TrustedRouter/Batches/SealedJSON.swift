@@ -66,7 +66,7 @@ struct SealedSpan: Sendable {
     var range: Range<Int> { Int(start)..<Int(end) }
 }
 
-enum SealedNode: Sendable {
+enum SealedNode: Sendable, ContentNotShown {
     case null
     case bool(Bool)
     case number(SealedSpan)
@@ -75,7 +75,7 @@ enum SealedNode: Sendable {
     case object([SealedMember])
 }
 
-struct SealedMember: Sendable {
+struct SealedMember: Sendable, ContentNotShown {
     let name: SealedSpan
     let escaped: Bool
     let place: SealedSpan
@@ -115,12 +115,17 @@ struct SealedValue: Sendable, ContentNotShown {
         number.flatMap { Int64(exactly: $0) }
     }
 
-    /// A number that is spelled as an integer and is at most 2^53.
+    /// A number that is spelled as an integer and is at most 2^53. One that is
+    /// too far below zero for an `Int64` comes as the least of them.
     var spelledInteger: Int64? {
-        guard case .number(let place) = node, place.range.count <= 32,
-              let value = Int64(SealedBytes.string(text[place.range])),
-              value <= SealedLimits.maxInteger else { return nil }
-        return value
+        guard case .number(let place) = node else { return nil }
+        let spelled = text[place.range]
+        let isNegative = spelled.first == UInt8(ascii: "-")
+        guard spelled.dropFirst(isNegative ? 1 : 0).allSatisfy({ 0x30...0x39 ~= $0 }) else { return nil }
+        guard spelled.count <= 32, let value = Int64(SealedBytes.string(spelled)) else {
+            return isNegative ? .min : nil
+        }
+        return value <= SealedLimits.maxInteger ? value : nil
     }
 
     var list: [SealedValue]? {
@@ -158,7 +163,7 @@ struct SealedValue: Sendable, ContentNotShown {
     }
 
     /// What stands at each place of a value, from its beginning to its end.
-    private enum Place {
+    private enum Place: ContentNotShown {
         case begins(isObject: Bool, count: Int)
         /// The name of the member whose value comes next.
         case name(SealedText)
@@ -290,7 +295,7 @@ struct SealedValue: Sendable, ContentNotShown {
 }
 
 /// An object or a list, and how far one has gone through it.
-private struct SealedWalk {
+private struct SealedWalk: ContentNotShown {
     let isObject: Bool
     let count: Int
     private let items: [SealedNode]
@@ -321,7 +326,7 @@ private struct SealedWalk {
 /// Puts the public form of a value together, place by place.
 private struct SealedPublicForm: ContentNotShown {
     /// An object or a list that is not over yet.
-    private struct Begun {
+    private struct Begun: ContentNotShown {
         let isObject: Bool
         /// The name of the member whose value comes next.
         var name = ""
@@ -528,7 +533,7 @@ enum SealedJSON {
 }
 
 /// An object or a list that has not been closed yet.
-private struct SealedOpenValue {
+private struct SealedOpenValue: ContentNotShown {
     let isObject: Bool
     var items: [SealedNode] = []
     var members: [SealedMember] = []
@@ -575,7 +580,7 @@ private struct SealedJSONReader: ContentNotShown {
         self.valuesLeft = valuesLeft
     }
 
-    private enum Step {
+    private enum Step: ContentNotShown {
         case value(SealedNode)
         case opened
     }
@@ -618,6 +623,8 @@ private struct SealedJSONReader: ContentNotShown {
         valuesLeft -= 1
         switch first {
         case UInt8(ascii: "{"), UInt8(ascii: "["):
+            // An empty one counts too, as it does where a request is written.
+            guard open.count < SealedJSON.maxDepth else { return nil }
             let value = SealedOpenValue(isObject: first == UInt8(ascii: "{"))
             offset += 1
             skipSpace()
@@ -625,7 +632,6 @@ private struct SealedJSONReader: ContentNotShown {
                 offset += 1
                 return .value(value.node)
             }
-            guard open.count < SealedJSON.maxDepth else { return nil }
             open.append(value)
             return value.isObject && !beginMember() ? nil : .opened
         case UInt8(ascii: "\""):

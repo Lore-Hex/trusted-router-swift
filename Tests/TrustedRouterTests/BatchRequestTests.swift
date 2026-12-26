@@ -142,6 +142,12 @@ final class BatchRequestTests: XCTestCase {
         guard case .tooDeep? = refusal(["v": nested(SealedJSON.maxDepth - 1)]) else { return XCTFail("not refused") }
         let objects = (0..<SealedJSON.maxDepth).reduce(JSONValue.null) { inner, _ in .object(["a": inner]) }
         guard case .tooDeep? = refusal(["v": objects]) else { return XCTFail("not refused") }
+        // An empty list or object is one of them, here as where it is read.
+        for empty in [[Any](), [String: Any](), JSONValue.array([]), JSONValue.object([:])] as [Any] {
+            let around = { (lists: Int) in (0..<lists).reduce(empty) { inner, _ in [inner] } }
+            XCTAssertNotNil(SealedJSON.read(try item(["v": around(SealedJSON.maxDepth - 3)])))
+            guard case .tooDeep? = refusal(["v": around(SealedJSON.maxDepth - 2)]) else { return XCTFail("not refused") }
+        }
     }
 
     /// On Linux a list that is made one of Foundation's takes everything in it along. So no question may do that.

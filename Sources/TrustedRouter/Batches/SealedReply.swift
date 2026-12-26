@@ -49,9 +49,14 @@ struct SealedBatchView: Sendable {
     }
 }
 
-/// Opens one single-shot message with empty additional data: the encapsulation,
-/// the `info` and the ciphertext.
-typealias SealedOpen = @Sendable (_ enc: [UInt8], _ info: [UInt8], _ ciphertext: [UInt8]) async throws -> [UInt8]
+/// The first step of opening a single-shot message, from its encapsulation. With
+/// a result key of the caller's it runs the caller's own code. So what it throws
+/// goes out as it is, and it is called outside every `catch` of this library.
+typealias SealedOpen = @Sendable (_ enc: [UInt8]) async throws -> SealedOpenMessage
+
+/// The second step: the message under its `info`, with empty additional data.
+/// What it throws is this library's: a ``SealedFormatError`` when it does not open.
+typealias SealedOpenMessage = @Sendable (_ info: [UInt8], _ ciphertext: [UInt8]) throws -> [UInt8]
 
 /// What a create's answer proves.
 enum SealedReply {
@@ -67,15 +72,16 @@ enum SealedReply {
     /// A validation error's detail whose signature verified. It is shown only
     /// when it opens under the result key as well.
     struct SignedDetail: Sendable {
-        fileprivate let enc: [UInt8]
+        let enc: [UInt8]
         fileprivate let info: [UInt8]
         fileprivate let ciphertext: [UInt8]
         fileprivate let count: Int
 
-        func open(_ open: SealedOpen) async throws -> SealedAnswers.Detail {
+        /// `open` is what a `SealedOpen` gives for this `enc`.
+        func open(_ open: SealedOpenMessage) throws -> SealedAnswers.Detail {
             let plaintext: [UInt8]
             do {
-                plaintext = try await open(enc, info, ciphertext)
+                plaintext = try open(info, ciphertext)
             } catch is SealedFormatError {
                 throw SealedFormatError("detail_open", "the detail does not open")
             }

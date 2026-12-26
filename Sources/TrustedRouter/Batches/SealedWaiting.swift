@@ -2,8 +2,9 @@ import Foundation
 
 // Waiting for something that need not listen to a cancellation.
 
-/// Two outcomes race: the first one counts, and the other is dropped.
-private final class FirstOutcome<Value: Sendable>: @unchecked Sendable {
+/// Two outcomes race: the first one counts, and the other is dropped. It can be
+/// the shared secret that a key of the caller's gives.
+final class FirstOutcome<Value: Sendable>: ContentNotShown, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
     private var outcome: Result<Value, Error>?

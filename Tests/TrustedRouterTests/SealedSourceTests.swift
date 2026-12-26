@@ -86,6 +86,116 @@ final class SealedSourceTests: XCTestCase {
         }
     }
 
+    // MARK: - What a type shows of what it holds
+
+    /// The types whose printing, debugging and mirroring show what they hold, by the reason why nothing in it is
+    /// content: a request, an opened answer, a key that is not public, or a text of which nothing is known.
+    private static let shown: [String: [String]] = [
+        "words, numbers and places in a text": [
+            "BatchRequest.Refusal", "ReplacedBatch.Evidence", "SealedBatchState", "SealedBatchSummary.Status",
+            "SealedCreateOutcome", "SealedCryptoFailure", "SealedCurveKey.Curve", "SealedExchange.Reads", "SealedHash",
+            "SealedProofFailure", "SealedReadOutcome", "SealedSpan", "SealedStep", "SealedSuite", "SealedUpdateFailure"
+        ],
+        "functions, and the names and rules of fields": [
+            "SealedDraws", "SealedField", "SealedFileCalls", "SealedFiles", "SealedMachine", "SealedSchema",
+            "TrustFetcher", "TrustSources"
+        ],
+        "names of files, and what the system says of them": ["SealedFileInfo", "SealedFiles.NewFile", "SealedPlace"],
+        "evidence that is published: tokens, lists, certificates, logs and roots": [
+            "AuthenticatedSealingDocument", "CheckedSealingKey", "ChosenCustodyList", "CustodyBundle", "CustodyList",
+            "CustodyPair", "CustodyVerifier", "CustodyVerifier.Root", "ProductionSealingKeyChecker", "SealedCertificate",
+            "SealedCertificate.Extension", "SealedCurveKey", "SealedDER", "SealedDER.Element", "SealedDigits",
+            "SealedKeyEvidence", "SealedLogEntry", "SealedMetadata", "SealedMetadata.Role", "SealedParts",
+            "SealedRootMetadata", "SealedRootUpdate", "SealedRootUpdate.Shipped", "SealedTrustRoot",
+            "SealedTrustRoot.Authority", "SealedTrustRoot.Log", "SealedTrustRoot.Period", "SealingDocument",
+            "SealingEpoch", "SealingEpochKey", "SealingFreshness", "SealingKeyEnvelope", "SealingTokenClaims",
+            "SealingTokenTimes", "TrustAnswer"
+        ],
+        "what goes to the gateway in the clear or sealed, and what comes from it sealed or signed": [
+            "BatchPool", "CreateAnswer", "CreateAnswer.Declined", "SealBlock", "SealedBatchView", "SealedBinding",
+            "SealedCreateBody", "SealedCreateFrame", "SealedHeader", "SealedHistory", "SealedJobRecord.Epoch",
+            "SealedJobRecord.Replaces", "SealedMessages.Place", "SealedPoolAsSent", "SealedPoolTerms", "SealedProof",
+            "SealedReply", "SealedReply.SignedDetail", "SealedReturnedAnswer"
+        ],
+        "a value that hides what it holds, or a function": [
+            "SealedBatchResults", "SealedBatchResults.AsyncIterator", "SealedBatchResults.AsyncIterator.Stage",
+            "SealedReceived"
+        ],
+        "what a call tells its caller: ids, counts, the gateway's words, and texts of the library": [
+            "ReplacedBatch", "SealedBatchError", "SealedBatchReadError", "SealedBatchStatus", "SealedBatchSummary",
+            "SealedBatchUsage", "SealedBatchesNotTakenError", "SealedCheckError", "SealedCreateError",
+            "SealedCreateRefusedError", "SealedCreateUncertainError", "SealedCryptoUnavailableError", "SealedFormatError",
+            "SealedJobFileError", "SealingKeyError"
+        ],
+        "its message can quote a request, on purpose, and its comment says so": ["SealedRequestRejectedError"]
+    ]
+
+    /// A type as a source file declares it.
+    private struct Declared {
+        /// With the names of the types around it.
+        let name: String
+        /// What stands between its name and its body.
+        let heritage: String
+        /// An enum without a case has no value that could hold anything.
+        var hasValues = true
+
+        var hides: Bool {
+            heritage.contains("ContentNotShown")
+                || ["CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"]
+                    .allSatisfy(heritage.contains)
+        }
+    }
+
+    /// Every type that a source file declares, wherever it stands. What is around it is known by the indentation.
+    private func declaredTypes(_ file: URL) throws -> [Declared] {
+        let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+        let word = try NSRegularExpression(
+            pattern: "(?:^|[^A-Za-z0-9_.])(struct|class|enum|actor|extension)\\s+([A-Za-z_][A-Za-z0-9_.]*)")
+        var around: [(depth: Int, name: String)] = []
+        var found: [Declared] = []
+        for (place, line) in lines.enumerated() {
+            let code = line.components(separatedBy: "//")[0]
+            guard let match = word.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)),
+                  let kind = Range(match.range(at: 1), in: code).map({ code[$0] }),
+                  let named = Range(match.range(at: 2), in: code) else { continue }
+            let depth = line.prefix { $0 == " " }.count
+            around.removeAll { $0.depth >= depth }
+            let name = (around.map(\.name) + [String(code[named])]).joined(separator: ".")
+            around.append((depth, String(code[named])))
+            guard kind != "extension" else { continue }
+            let rest = ([String(code[named.upperBound...])] + lines[(place + 1)...]).joined(separator: "\n")
+            var type = Declared(name: name, heritage: String(rest.prefix { $0 != "{" }))
+            if kind == "enum" {
+                let margin = String(repeating: " ", count: depth)
+                let body = rest.components(separatedBy: "\n").prefix { !$0.hasPrefix(margin + "}") }
+                type.hasValues = body.contains { $0.contains("{ case ") }
+                    || body.contains { $0.hasPrefix(margin + "    case ") || $0.hasPrefix(margin + "    indirect case ") }
+            }
+            found.append(type)
+        }
+        return found
+    }
+
+    /// A value on its way through the library must not show a request, an answer or a key to whoever prints, dumps or
+    /// inspects it. So every type of the batches hides what it holds, or stands in the list above with the reason why
+    /// it need not. A new type fails here until somebody has looked at it.
+    func testEveryTypeHidesWhatItHoldsOrHasNothingToHide() throws {
+        let folder = Self.sources.appendingPathComponent("Batches")
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let types = try files.filter { $0.pathExtension == "swift" }.flatMap(declaredTypes)
+        XCTAssertGreaterThan(types.count, 150)
+        XCTAssertEqual(Set(types.map(\.name)).count, types.count, "two types of one name")
+        let show = types.filter { $0.hasValues && !$0.hides }.map(\.name).sorted()
+        XCTAssertEqual(show, Self.shown.values.flatMap { $0 }.sorted())
+        // The types that this test is for, by name, so that it cannot pass by finding too little.
+        let hidden = Set(types.filter(\.hides).map(\.name))
+        for name in ["BatchJSON", "BatchJSON.Open", "BatchRequest", "BatchRequest.Item", "FirstOutcome", "SealedAnswers.Detail",
+                     "SealedBatchResult", "SealedCall", "SealedExchange", "SealedHTTPAnswer", "SealedJobRecord",
+                     "SealedJobRecord.Holder", "SealedPublicForm", "SealedPublicForm.Begun", "SealedSender", "SealedValue"] {
+            XCTAssertTrue(hidden.contains(name), name)
+        }
+    }
+
     func testNothingInTheBatchClientPrintsOrEndsTheProcess() throws {
         for word in ["print(", "dump(", "NSLog", "os_log", "Logger", "fputs", "FileHandle"] {
             XCTAssertEqual(try lines(with: word, in: "Batches"), [], word)

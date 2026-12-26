@@ -36,6 +36,11 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(named.count, 5)
         for name in named { XCTAssertNotNil(NSClassFromString("TrustedRouterTests.\(name)"), name) }
         for file in runners.keys.sorted() { try await run(file) }
+        // So many sets and cases there are, by a count that nothing here made.
+        let run = Array(runners.keys) + ["gateway/pool-job.json", "job-file.json", "sealing-document.json", "tool.json"]
+        let held = try run.map(SealedVectors.inventory)
+        XCTAssertEqual(held.map(\.count).reduce(0, +), 21)
+        XCTAssertEqual(held.flatMap(\.values).map(\.count).reduce(0, +), 324)
     }
 
     func testEpochs() async throws { try await run("epochs.json") }
@@ -356,7 +361,7 @@ final class SealedVectorTests: XCTestCase {
         let open = try recipient(entry["name"].text)
         let verified = try SealedReply.detail(view, raw)
         if let open {
-            let shown = try await verified.open(open)
+            let shown = try verified.open(try await open(verified.enc))
             XCTAssertEqual(shown, SealedAnswers.Detail(
                 index: detail["index"].number, rule: detail["rule"].text, message: detail["message"].text))
         }
@@ -369,7 +374,8 @@ final class SealedVectorTests: XCTestCase {
                 continue
             }
             let signed = try read()
-            if let open { await refused(reason, other["variant"].text) { try await signed.open(open) } }
+            guard let message = try await open?(signed.enc) else { continue }
+            refused(reason, other["variant"].text) { try signed.open(message) }
         }
         return open == nil ? SealedVectors.noXWing : nil
     }
@@ -409,7 +415,7 @@ final class SealedVectorTests: XCTestCase {
         }
         guard case .detail(let detail) = checked else { return nil }
         guard let open = try recipient(name) else { return SealedVectors.noXWing }
-        let shown = try await detail.open(open)
+        let shown = try detail.open(try await open(detail.enc))
         XCTAssertFalse(shown.rule.isEmpty)
         return nil
     }

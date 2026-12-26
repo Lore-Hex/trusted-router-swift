@@ -111,20 +111,35 @@ final class SealedJobTests: XCTestCase {
         let request = BatchRequest(customId: "a", body: ["content": words])
         let sent = SealedRequest(path: "/", headers: ["x-unit": words], body: Array(words.utf8))
         let answer = SealedHTTPAnswer(status: 200, retryAfter: nil, body: Array(words.utf8))
+        let detail = try SealedAnswers.detailPlaintext(
+            Array("{\"index\":0,\"rule\":\"unit\",\"message\":\"\(words)\"}".utf8), count: 1)
+        // What waits for a shared secret or for the rest of an answer holds it for a moment.
+        let first = FirstOutcome<Data>()
+        first.settle(.success(Data(seed)))
+        let exchange = SealedExchange(limit: 64, reads: .every)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let notSent = session.dataTask(with: try XCTUnwrap(URL(string: "http://127.0.0.1/")))
+        exchange.urlSession(session, dataTask: notSent, didReceive: Data(words.utf8))
+        var writer = SealedWriter(anyOrder: true)
+        writer.append(words)
         let values: [Any] = [
             reading, document, document.value, try XCTUnwrap(document.value["endpoint"]), key, stored,
-            try XCTUnwrap(stored.string), job, job.holder, request, request.item, sent, answer, SealedReceived.answer(answer)
+            try XCTUnwrap(stored.string), job, job.holder, request, request.item, sent, answer,
+            SealedReceived.answer(answer), detail, first, exchange, writer
         ]
-        // As a text and as a list of its bytes.
-        let hidden = [seed, Array(base64(seed).utf8), Array(words.utf8)].flatMap { bytes in
-            [String(decoding: bytes, as: UTF8.self), bytes.map(String.init).joined(separator: ", ")]
-        }
+        // As a text, and as its bytes one after another, whatever a dump puts between them.
+        let numbers = { (text: String) in "," + text.split { !("0"..."9" ~= $0) }.joined(separator: ",") + "," }
         for value in values {
             var dumped = ""
             dump(value, to: &dumped)
             let children = Mirror(reflecting: value).children.map { "\($0)" }
+            if !(value is SealedReceived) { XCTAssertEqual(children, [], "\(type(of: value))") }
             for text in [dumped, "\(value)", String(reflecting: value), "\([value])", "\(Optional(value) as Any)"] + children {
-                for held in hidden { XCTAssertFalse(text.contains(held), "\(type(of: value))") }
+                for held in [seed, Array(base64(seed).utf8), Array(words.utf8)] {
+                    XCTAssertFalse(text.contains(String(decoding: held, as: UTF8.self)), "\(type(of: value))")
+                    XCTAssertFalse(numbers(text).contains(numbers("\(held)")), "\(type(of: value))")
+                }
             }
         }
     }
@@ -227,7 +242,13 @@ final class SealedJobTests: XCTestCase {
         let otherHalf = sealed.resultPublic.dropLast() + [sealed.resultPublic[31] ^ 1]
         for (name, variant, path, value, reason, place) in [
             ("a fraction for the count", "x25519_sealed", ["count"], "3.0", "job_file_invalid", "whole number"),
+            ("a count above 2^53", "x25519_sealed", ["count"], "9007199254740993", "job_file_invalid", "whole number"),
             ("another count", "x25519_sealed", ["count"], "4", "job_file_mismatch", "count"),
+            ("a count of more than 31 bits", "x25519_sealed", ["count"], "2147483648", "job_file_mismatch", "count"),
+            ("a count below zero", "x25519_sealed", ["count"], "-3", "job_file_mismatch", "count"),
+            ("one below what 64 bits hold", "x25519_sealed", ["count"], "-9223372036854775809", "job_file_mismatch", "count"),
+            ("a longer one", "x25519_sealed", ["count"], "-" + String(repeating: "9", count: 400), "job_file_mismatch",
+             "count"),
             ("another endpoint", "x25519_sealed", ["endpoint"], "\"/v1/responses\"", "job_file_mismatch", "endpoint"),
             ("an unknown member of result_key", "x25519_sealed", ["result_key"],
              "\(resultKey),\"private_seed\":\(quoted(seed)),\"note\":1}", "job_file_invalid", "result_key must hold"),
@@ -287,6 +308,18 @@ final class SealedJobTests: XCTestCase {
             refuses(reason, place, name) {
                 try SealedJobRecord(parsing: Array(Self.changed(variant, path, value).utf8))
             }
+        }
+    }
+
+    /// On a watch an `Int` has 32 bits. A count that does not fit there is still held against the header's first.
+    func testTheCountIsHeldAgainstTheHeadersBeforeItIsNarrowed() throws {
+        XCTAssertEqual(try SealedJobRecord.narrowed(3, header: Int32(3)), 3)
+        XCTAssertEqual(try SealedJobRecord.narrowed(50_000, header: Int32?.none), 50_000)
+        for count in [4, 2_147_483_648, .min] as [Int64] {
+            refuses("job_file_mismatch", "is not the header's") { try SealedJobRecord.narrowed(count, header: Int32(3)) }
+        }
+        for count in [2_147_483_648, .min] as [Int64] {
+            refuses("job_file_invalid", "whole number") { try SealedJobRecord.narrowed(count, header: Int32?.none) }
         }
     }
 

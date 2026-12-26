@@ -134,35 +134,67 @@ final class UnsealedBatchTests: XCTestCase {
         for (opening, closing) in [("[", "]"), ("{\"a\":", "}"), ("[{\"a\":", "}]")] {
             let levels = opening.count == 6 ? 2 : 1
             for (depth, isRead) in [(254, true), (256, false), (400, false), (100_000, false)] {
-                let text = "{\"results\":" + String(repeating: opening, count: depth / levels) + "1"
-                    + String(repeating: closing, count: depth / levels) + "}"
-                let (client, _) = try client([{ _ in StandInAnswer(200, Array(text.utf8)) }])
-                do {
-                    let read = try await client.batches.retrieveUnsealed(id)
-                    XCTAssertEqual(read.count, 1)
-                    XCTAssertTrue(isRead, "\(opening) \(depth)")
-                } catch is DecodingError {
-                    XCTAssertFalse(isRead, "\(opening) \(depth)")
+                // With the object around them the first ones are 255 levels, and an empty one in the middle is another.
+                for middle in ["1", "[]", "{}"] {
+                    let text = "{\"results\":" + String(repeating: opening, count: depth / levels) + middle
+                        + String(repeating: closing, count: depth / levels) + "}"
+                    let (client, _) = try client([{ _ in StandInAnswer(200, Array(text.utf8)) }])
+                    do {
+                        let read = try await client.batches.retrieveUnsealed(id)
+                        XCTAssertEqual(read.count, 1)
+                        XCTAssertTrue(isRead, "\(opening) \(depth)")
+                    } catch is DecodingError {
+                        XCTAssertFalse(isRead, "\(opening) \(depth)")
+                    }
                 }
             }
         }
     }
 
     func testAnAnswerThatIsNoJSONObjectIsAnError() async throws {
-        for text in ["null", "[]", "\"accepted\"", "accepted", "{", "{}{}"] {
-            let (client, seen) = try client([{ _ in StandInAnswer(200, Array(text.utf8)) }])
-            do {
-                _ = try await client.batches.createUnsealed(
-                    endpoint: "/v1/chat/completions", model: "unit/model", requests: orders)
-                XCTFail("made: \(text)")
-            } catch let DecodingError.dataCorrupted(context) {
-                XCTAssertEqual(context.debugDescription, "the answer is not a JSON object, or has more than 256 levels")
+        // A second byte order mark is a character like any other, and so is one that is not in front.
+        for text in ["null", "[]", "\"accepted\"", "accepted", "{", "{}{}", " ", "\u{feff}\u{feff}{}", "{}\u{feff}"] {
+            for read in [create, retrieve] {
+                let (client, seen) = try client([{ _ in StandInAnswer(200, Array(text.utf8)) }])
+                do {
+                    _ = try await read(client)
+                    XCTFail("read: \(text)")
+                } catch let DecodingError.dataCorrupted(context) {
+                    XCTAssertEqual(context.debugDescription, "the answer is not a JSON object, or has more than 256 levels")
+                }
+                XCTAssertEqual(seen.all.count, 1)
             }
-            XCTAssertEqual(seen.all.count, 1)
         }
-        // An answer without a body is an empty object, as for every call of the client.
-        let (client, _) = try client([{ _ in StandInAnswer(200) }])
-        let read = try await client.batches.retrieveUnsealed(id)
-        XCTAssertEqual(read, [:])
+    }
+
+    private func create(_ client: TrustedRouter) async throws -> [String: JSONValue] {
+        try await client.batches.createUnsealed(endpoint: "/v1/chat/completions", model: "unit/model", requests: orders)
+    }
+
+    private func retrieve(_ client: TrustedRouter) async throws -> [String: JSONValue] {
+        try await client.batches.retrieveUnsealed(id)
+    }
+
+    /// The id in a create's answer is all that a caller has of the batch. So its text is read as `fetch` reads one.
+    func testAByteOrderMarkInFrontIsDroppedAndAByteThatIsNoUTF8IsReplaced() async throws {
+        let mark: [UInt8] = [0xEF, 0xBB, 0xBF]
+        let object = Array("{\"id\":\"\(id)\"}".utf8)
+        let broken = Array("{\"id\":\"\(id)\",\"a".utf8) + [0xFF] + Array("\":\"caf".utf8) + [0xE9] + Array("\"}".utf8)
+        for (body, expected) in [
+            (mark + object, ["id": .string(id)]), (mark + [0x20] + object, ["id": .string(id)]),
+            (broken, ["id": .string(id), "a\u{fffd}": .string("caf\u{fffd}")]),
+            // Nothing is left of these, and an answer without a text is an empty object, as for every call of the client.
+            (mark, [:]), ([], [:])
+        ] as [([UInt8], [String: JSONValue])] {
+            for read in [create, retrieve] {
+                let (client, seen) = try client([{ _ in StandInAnswer(200, body) }])
+                let answer = try await read(client)
+                XCTAssertEqual(answer, expected)
+                XCTAssertEqual(seen.all.count, 1)
+            }
+        }
+        // A sealed batch's answer has no such leniency: its bytes are UTF-8, without a mark.
+        refused("byte_order_mark") { try SealedAnswers.read(mark + object, "answer") }
+        refused("not_utf8") { try SealedAnswers.read(broken, "answer") }
     }
 }

@@ -360,6 +360,8 @@ final class SealedWorld: @unchecked Sendable {
     var onPause: @Sendable (TimeInterval) async throws -> Void = { _ in }
     /// The checks of the sealing key, on the gateway's own evidence.
     var checker: any SealingKeyChecker
+    /// What happens when a create asks for an HPKE context, and with it for an encapsulation.
+    var onSender: @Sendable () -> Void = {}
 
     init(_ test: XCTestCase) throws {
         folder = try SealedFolder(test)
@@ -377,13 +379,19 @@ final class SealedWorld: @unchecked Sendable {
 
     func machine(_ calls: SealedFileCalls = SealedFileCalls()) -> SealedMachine {
         let time = self.time
-        return SealedMachine(
+        var machine = SealedMachine(
             clock: { time.unix }, elapsed: { time.now },
             sleep: { [self] seconds in
                 try Task.checkCancellation()
                 time.pause(seconds)
                 try await onPause(seconds)
             }, files: SealedFiles(calls: calls), checker: checker)
+        let sender = machine.draws.sender
+        machine.draws.sender = { [self] recipient, info in
+            onSender()
+            return try sender(recipient, info)
+        }
+        return machine
     }
 
     func batches(_ client: TrustedRouter? = nil, files calls: SealedFileCalls = SealedFileCalls()) throws -> Batches {

@@ -194,27 +194,37 @@ extension SealedCall {
     private func rejected(
         _ body: [UInt8], _ view: SealedBatchView, _ job: SealedJobRecord, _ place: SealedPlace
     ) async throws -> SealedCreateError {
-        do {
-            guard case .detail(let signed) = try SealedReply.read(view, status: 400, body) else {
-                throw SealedFormatError("rejected_answer")
-            }
-            let detail = try await signed.open(try opener(job))
-            return SealedRequestRejectedError(
-                "request \(detail.index) is not valid (\(detail.rule)): \(detail.message)", index: detail.index,
-                rule: detail.rule, detailMessage: detail.message, jobFile: place.given)
-        } catch let error as SealedBatchError where error is SealedFormatError || error is SealedJobFileError {
-            return SealedCreateError(
+        let unchecked = { (error: SealedBatchError) in
+            SealedCreateError(
                 "the gateway said a request was not valid, and its answer could not be checked (\(error.reason)). The "
                     + "library stops and does not seal again.",
                 reason: "detail_unverified", outcome: .unchecked, jobFile: place.given, statusCode: 400)
+        }
+        let (signed, open): (SealedReply.SignedDetail, SealedOpen)
+        do {
+            guard case .detail(let read) = try SealedReply.read(view, status: 400, body) else {
+                throw SealedFormatError("rejected_answer")
+            }
+            (signed, open) = (read, try opener(job))
+        } catch let error as SealedBatchError where error is SealedFormatError || error is SealedJobFileError {
+            return unchecked(error)
+        }
+        let message = try await open(signed.enc)
+        do {
+            let detail = try signed.open(message)
+            return SealedRequestRejectedError(
+                "request \(detail.index) is not valid (\(detail.rule)): \(detail.message)", index: detail.index,
+                rule: detail.rule, detailMessage: detail.message, jobFile: place.given)
+        } catch let error as SealedFormatError {
+            return unchecked(error)
         }
     }
 
     // MARK: - What nobody signed
 
-    private static let mayExist = "The batch may exist and may be running. The job file is kept as it is with the "
-        + "stored body: create it again from the job file (the same bytes), refresh it, or seal the requests again "
-        + "with `replaces` (then a second batch may run and be charged beside the first)."
+    private static let mayExist = "The batch may exist and may be running. The job file and the stored body are kept: "
+        + "create it again from the job file (the same bytes), refresh it, or seal the requests again with `replaces` "
+        + "(then a second batch may run and be charged beside the first)."
 
     /// An instance answered the `seal` block as an unknown field, so this
     /// sending created nothing. This call knows only its own attempts, so it

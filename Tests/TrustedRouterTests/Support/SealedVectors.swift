@@ -92,12 +92,14 @@ enum SealedVectors {
 
     /// Opens with an X25519 private half as the vectors give it, not from its seed.
     static func opens(with privateHalf: [UInt8]) -> SealedOpen {
-        { enc, info, ciphertext in
-            do {
-                let shared = try SealedHPKE.decapsulate(enc, privateHalf: privateHalf)
-                return try SealedHPKE.open(shared: shared, info: info, aad: [], ciphertext)
-            } catch {
-                throw SealedFormatError("hpke_open")
+        { enc in
+            { info, ciphertext in
+                do {
+                    let shared = try SealedHPKE.decapsulate(enc, privateHalf: privateHalf)
+                    return try SealedHPKE.open(shared: shared, info: info, aad: [], ciphertext)
+                } catch {
+                    throw SealedFormatError("hpke_open")
+                }
             }
         }
     }
@@ -121,15 +123,33 @@ enum SealedVectors {
 
     // MARK: - Sets of cases
 
-    /// Every set of cases in a file by its dotted path: a list of objects, or an object of objects.
-    static func sets(_ value: Vector, _ path: String = "") -> [String: Vector] {
-        let isObject = { (entry: Any) in entry is [String: Any] }
-        if let list = value.raw as? [Any] { return !list.isEmpty && list.allSatisfy(isObject) ? [path: value] : [:] }
-        guard let object = value.raw as? [String: Any] else { return [:] }
-        if !path.isEmpty, !object.isEmpty, object.values.allSatisfy(isObject) { return [path: value] }
-        return object.keys.sorted().reduce(into: [:]) { found, name in
-            found.merge(sets(value[name], path.isEmpty ? name : "\(path).\(name)")) { _, last in last }
+    /// Every case of a file by the dotted path of its set, which is a list of objects or an object of objects. This
+    /// walks through what Foundation's parser gave, and shares nothing with what hands the cases to their runner.
+    static func inventory(_ file: String) throws -> [String: [String]] {
+        var found: [String: [String]] = [:]
+        var rest: [(path: [String], value: Any)] = [
+            ([], try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent(file))))
+        ]
+        while let (path, value) = rest.popLast() {
+            var held: [(name: String, value: Any)] = []
+            if let list = value as? [Any] {
+                for place in 0..<list.count { held.append(("\(path.last ?? "")[\(place)]", list[place])) }
+            } else if let object = value as? [String: Any] {
+                for (name, member) in object.sorted(by: { $0.key < $1.key }) { held.append((name, member)) }
+            }
+            var cases: [String] = []
+            for (place, (name, value)) in held.enumerated() {
+                guard let entry = value as? [String: Any] else { break }
+                let given = entry["name"] ?? entry["variant"] ?? entry["object"]
+                cases.append("\(place) \(given as? String ?? name)")
+            }
+            if !path.isEmpty, !held.isEmpty, cases.count == held.count {
+                found[path.joined(separator: ".")] = cases
+            } else if value is [String: Any] {
+                for (name, member) in held { rest.append((path + [name], member)) }
+            }
         }
+        return found
     }
 
     /// Each case by its place, and its name, its variant, its object or its own member's name.
@@ -162,8 +182,8 @@ func runsWhole(_ run: @escaping (Vector) async throws -> Void) -> VectorRunner {
 }
 
 /// Runs every case of every set of one file. Each case is written down where it
-/// is run, and what was written down is compared with what a walk of its own
-/// finds in the file. So no set and no case can be passed over. `leftOut` names,
+/// is run, and what was written down is compared with what another walk through
+/// the file finds. So no set and no case can be passed over. `leftOut` names,
 /// with the reason, each case of which something is left out.
 func runVectors(
     _ file: String, sets runners: [String: VectorRunner], leftOut: [String: [String: String]] = [:],
@@ -182,8 +202,7 @@ func runVectors(
             }
         }
     }
-    let held = SealedVectors.sets(SealedVectors.file(file)).mapValues { SealedVectors.ids($0.entries) }
-    XCTAssertEqual(taken, held, "the cases of \(file)", line: line)
+    XCTAssertEqual(taken, try SealedVectors.inventory(file), "the cases of \(file)", line: line)
     XCTAssertEqual(parted, leftOut, "what is left out of \(file)", line: line)
 }
 

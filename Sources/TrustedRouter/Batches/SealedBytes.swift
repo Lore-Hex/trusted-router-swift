@@ -138,10 +138,10 @@ enum SealedBytes {
         Array(text.utf8)
     }
 
-    /// The text of these bytes. What is not UTF-8 in them is shown as U+FFFD:
-    /// a caller that has to refuse it asks `SealedJSON.isUTF8` first.
+    /// The text of these bytes. What is not UTF-8 in them becomes U+FFFD: a
+    /// caller that has to refuse it asks `SealedJSON.isUTF8` first.
     static func string(_ bytes: some Collection<UInt8>) -> String {
-        // Invariant: showing a text never fails, and no check rests on this conversion.
+        // Invariant: this never fails, and no check rests on it.
         // swiftlint:disable:next optional_data_string_conversion
         String(decoding: bytes, as: UTF8.self)
     }

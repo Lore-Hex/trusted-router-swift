@@ -127,7 +127,7 @@ struct BatchJSON: ContentNotShown {
     }
 
     /// An object or a list that is not written to its end yet.
-    private struct Open {
+    private struct Open: ContentNotShown {
         /// The names of an object's members. A list has none.
         let names: [String]?
         let values: [Any]
