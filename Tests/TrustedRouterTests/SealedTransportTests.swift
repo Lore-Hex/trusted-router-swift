@@ -1,0 +1,267 @@
+#if canImport(CryptoKit)
+import XCTest
+@testable import TrustedRouter
+
+// How a request about an encrypted batch goes out: to the client's own host,
+// once, with the one key that the batch belongs to, and with nothing else that
+// could take that key's place.
+final class SealedTransportTests: XCTestCase {
+    private func client(
+        _ baseUrl: String, apiKey: String? = unitCaller, headers: [String: String] = [:],
+        _ configure: (URLSessionConfiguration) -> Void = { _ in }
+    ) throws -> TrustedRouter {
+        let configuration = URLSessionConfiguration.ephemeral
+        configure(configuration)
+        return try TrustedRouter(options: TrustedRouterOptions(
+            apiKey: apiKey, baseUrl: baseUrl, urlSession: URLSession(configuration: configuration), headers: headers,
+            workspaceId: "unit-group"))
+    }
+
+    private func listening(_ respond: @escaping @Sendable (LoopbackServer.Request) -> LoopbackServer.Action) throws
+        -> LoopbackServer {
+        let server = try LoopbackServer(respond)
+        addTeardownBlock { server.stop() }
+        return server
+    }
+
+    private let create = SealedRequest(
+        method: "POST", path: "/api/beta/batches", headers: ["content-type": "application/json"],
+        body: Array("{\"unit\":1}".utf8))
+    private let read = SealedRequest(path: "/api/beta/batches/batch_1", headers: ["TR-Sealed-Header": "AAAA"])
+    private let anonymous = SealedRequest(path: "/sealing-key", isAnonymous: true, limit: 100)
+
+    private func answer(_ received: SealedReceived, line: UInt = #line) -> SealedHTTPAnswer? {
+        if case .answer(let answer) = received { return answer }
+        XCTFail("\(received)", line: line)
+        return nil
+    }
+
+    private func failure(_ received: SealedReceived, line: UInt = #line) -> (text: String, undecoded: Bool)? {
+        if case .nothing(let text, let undecoded) = received { return (text, undecoded) }
+        XCTFail("\(received)", line: line)
+        return nil
+    }
+
+    // MARK: - What goes out
+
+    func testTheBatchGoesWithTheClientsKeyAndWithNothingThatCouldTakeItsPlace() async throws {
+        let server = try listening { _ in LoopbackServer.answer("200 OK", ["Set-Cookie: unit=1"], Array("{}".utf8)) }
+        let client = try client(
+            "http://127.0.0.1:\(server.port)/v1",
+            headers: ["Authorization": "Bearer other", "X-API-Key": "other", "X-Unit": "1", "x-tr-client": "forged"]
+        ) { $0.httpAdditionalHeaders = ["Authorization": "Bearer session", "x-api-key": "session", "Cookie": "a=b"] }
+        for request in [create, read, read] {
+            let status = answer(try await client.sendSealed(request))?.status
+            XCTAssertEqual(status, 200)
+        }
+        let seen = server.requests
+        XCTAssertEqual(seen.map(\.line), [
+            "POST /api/beta/batches HTTP/1.1", "GET /api/beta/batches/batch_1 HTTP/1.1",
+            "GET /api/beta/batches/batch_1 HTTP/1.1"
+        ])
+        for request in seen {
+            XCTAssertEqual(request.header("authorization"), "Bearer \(unitCaller)")
+            for name in ["x-api-key", "cookie", "x-tr-client"] { XCTAssertNil(request.header(name), name) }
+            XCTAssertEqual(request.header("x-unit"), "1")
+            XCTAssertEqual(request.header("x-trustedrouter-workspace"), "unit-group")
+        }
+        XCTAssertEqual(seen[0].body, create.body)
+        XCTAssertEqual(seen[0].header("content-type"), "application/json")
+        XCTAssertEqual(seen[0].header("content-length"), "10")
+        XCTAssertNil(seen[0].header("transfer-encoding"))
+        XCTAssertEqual(seen[1].header("tr-sealed-header"), "AAAA")
+    }
+
+    func testTheRequestForTheSealingKeyCarriesNothingOfTheClients() async throws {
+        let server = try listening { _ in LoopbackServer.answer("200 OK", [], Array("{}".utf8)) }
+        let client = try client(
+            "http://127.0.0.1:\(server.port)/v1", headers: ["X-Unit": "1", "Cookie": "a=b"]
+        ) { $0.httpAdditionalHeaders = ["Authorization": "Bearer session"] }
+        _ = try await client.sendSealed(anonymous)
+        let seen = try XCTUnwrap(server.requests.first)
+        XCTAssertEqual(seen.line, "GET /sealing-key HTTP/1.1")
+        XCTAssertEqual(seen.header("accept"), "application/json")
+        XCTAssertEqual(seen.header("accept-encoding"), "identity")
+        for name in ["authorization", "x-unit", "cookie", "x-api-key", "x-trustedrouter-workspace", "x-tr-client"] {
+            XCTAssertNil(seen.header(name), name)
+        }
+        XCTAssertFalse(seen.head.contains(unitCaller))
+    }
+
+    func testAURLThatHoldsUserInformationIsNotAsked() async throws {
+        let server = try listening { _ in LoopbackServer.answer("200 OK") }
+        for baseUrl in ["http://name@127.0.0.1:\(server.port)/v1", "http://a:b@127.0.0.1:\(server.port)",
+                        "ftp://127.0.0.1:\(server.port)/v1"] {
+            for request in [create, read, anonymous] {
+                let text = failure(try await client(baseUrl).sendSealed(request))?.text
+                XCTAssertEqual(text, "a URL that is not http or https, or that holds user information")
+            }
+        }
+        await refused("invalid_argument") { try await self.client("http://[/v1").sendSealed(self.read) }
+        XCTAssertEqual(server.requests.count, 0)
+    }
+
+    // MARK: - Once
+
+    func testACreateWhoseConnectionBreaksIsSentOnce() async throws {
+        // At once, and on a connection that has served a request before.
+        for served in [0, 1] {
+            let server = try listening { request in
+                request.number < served && request.connection == 0 ? LoopbackServer.answer("200 OK") : .hangUp
+            }
+            let client = try client("http://127.0.0.1:\(server.port)/v1")
+            if served == 1 { _ = try await client.sendSealed(read) }
+            let failed = failure(try await client.sendSealed(create))
+            XCTAssertEqual(failed?.text, "URLError -1005, the connection was lost")
+            XCTAssertEqual(failed?.undecoded, false)
+            // Longer than any repetition of the system's own would wait.
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(server.requests.filter { $0.line.hasPrefix("POST") }.count, 1)
+        }
+    }
+
+    /// The system repeats a read by itself. It cannot be told not to, so the count comes with the answer.
+    func testAnAnswerSaysHowOftenItsRequestWasSent() async throws {
+        let server = try listening { $0.connection == 0 ? .hangUp : LoopbackServer.answer("200 OK") }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        let repeated = answer(try await client.sendSealed(read))
+        XCTAssertEqual(repeated?.sendings, server.requests.count)
+        XCTAssertEqual(repeated?.sendings, 2)
+        let once = answer(try await client.sendSealed(create))
+        XCTAssertEqual(once?.sendings, 1)
+        let never = try listening { _ in .hangUp }
+        let failed = failure(try await self.client("http://127.0.0.1:\(never.port)/v1").sendSealed(read))
+        XCTAssertEqual(failed?.text, "URLError -1005, the connection was lost, after \(never.requests.count) sendings")
+    }
+
+    func testARedirectIsAnAnswerAndIsNotFollowed() async throws {
+        let server = try listening { request in
+            request.line.contains("/elsewhere") ? LoopbackServer.answer("200 OK")
+                : LoopbackServer.answer("307 Temporary Redirect", ["Location: /elsewhere"])
+        }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        for request in [create, read, anonymous] {
+            let status = answer(try await client.sendSealed(request))?.status
+            XCTAssertEqual(status, 307)
+        }
+        XCTAssertEqual(server.requests.count, 3)
+    }
+
+    func testADemandForACredentialIsAnAnswerAndNothingIsSentAgain() async throws {
+        let server = try listening { _ in
+            LoopbackServer.answer("401 Unauthorized", ["WWW-Authenticate: Basic realm=\"unit\""], Array("{}".utf8))
+        }
+        let port = Int(server.port)
+        let client = try client("http://127.0.0.1:\(port)/v1") { configuration in
+            // What a session holds for this very place is not used either.
+            let storage = URLCredentialStorage.shared
+            storage.setDefaultCredential(
+                URLCredential(user: "unit", password: "unit", persistence: .none),
+                for: URLProtectionSpace(
+                    host: "127.0.0.1", port: port, protocol: "http", realm: "unit",
+                    authenticationMethod: NSURLAuthenticationMethodHTTPBasic))
+            configuration.urlCredentialStorage = storage
+        }
+        for request in [create, read, anonymous] {
+            let status = answer(try await client.sendSealed(request))?.status
+            XCTAssertEqual(status, 401)
+        }
+        XCTAssertEqual(server.requests.count, 3)
+    }
+
+    // MARK: - What comes back
+
+    func testABodyIsReadNoFurtherThanItsLimit() async throws {
+        let long = [UInt8](repeating: 0x20, count: 3_000_000)
+        let server = try listening { request in
+            LoopbackServer.answer(request.line.contains("sealing-key") ? "200 OK" : "202 Accepted", [], long)
+        }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        let cut = answer(try await client.sendSealed(anonymous))
+        XCTAssertEqual(cut?.status, 200)
+        XCTAssertTrue(101..<3_000_000 ~= cut?.body.count ?? 0, "\(cut?.body.count ?? 0)")
+        let whole = answer(try await client.sendSealed(read))
+        XCTAssertEqual(whole?.status, 202)
+        XCTAssertEqual(whole?.body.count, 3_000_000)
+        // A body of just the limit is whole.
+        var exact = read
+        exact.limit = 3_000_000
+        let all = answer(try await client.sendSealed(exact))
+        XCTAssertEqual(all?.body.count, 3_000_000)
+    }
+
+    func testOfAnAnonymousAnswerOtherThan200OnlyTheStatusIsRead() async throws {
+        let server = try listening { _ in LoopbackServer.answer("503 Unavailable", [], Array("unit words".utf8)) }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        let anonymous = answer(try await client.sendSealed(anonymous))
+        XCTAssertEqual(anonymous?.status, 503)
+        XCTAssertEqual(anonymous?.body, [])
+        let named = answer(try await client.sendSealed(read))
+        XCTAssertEqual(named?.body, Array("unit words".utf8))
+    }
+
+    func testAnAnswerThatDoesNotDecodeIsNamedAsOne() async throws {
+        let server = try listening { _ in
+            LoopbackServer.answer("200 OK", ["Content-Encoding: gzip"], Array("this is no gzip".utf8))
+        }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        let failed = failure(try await client.sendSealed(anonymous))
+        XCTAssertEqual(failed?.undecoded, true)
+    }
+
+    func testTheHintForTheNextRequestIsBounded() async throws {
+        for (given, seconds) in [("7", 7), ("1e400", nil), ("inf", nil), ("-1", nil), ("100000", 60), ("soon", nil)]
+            as [(String, Double?)] {
+            let server = try listening { _ in LoopbackServer.answer("429 Busy", ["Retry-After: \(given)"]) }
+            let client = try client("http://127.0.0.1:\(server.port)/v1")
+            let received = answer(try await client.sendSealed(read))
+            XCTAssertEqual(received?.retryAfter, seconds, given)
+        }
+    }
+
+    func testAFailureIsNamedByItsKindAndQuotesNothing() async throws {
+        struct Unit: Error, CustomStringConvertible { let description = "http://127.0.0.1/unit words" }
+        let quoting = NSError(domain: "http://unit words", code: 7, userInfo: [NSLocalizedDescriptionKey: "unit words"])
+        XCTAssertEqual(SealedFailure.name(Unit()), "Unit")
+        XCTAssertEqual(SealedFailure.name(quoting), "NSError")
+        XCTAssertEqual(SealedFailure.name(URLError(.timedOut, userInfo: ["unit": "words"])), "URLError -1001, it timed out")
+        XCTAssertEqual(SealedFailure.name(POSIXError(.ECONNREFUSED)), "POSIXError 61")
+        let server = try listening { _ in .silence }
+        let port = server.port
+        server.stop()
+        let text = failure(try await client("http://127.0.0.1:\(port)/v1").sendSealed(create))?.text
+        XCTAssertEqual(text, "URLError -1004, no connection")
+    }
+
+    func testACancelledCallEndsAtOnceAndClosesItsConnection() async throws {
+        let server = try listening { _ in .silence }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        let request = read
+        let task = Task { try await client.sendSealed(request) }
+        while server.requests.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+        let begun = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("not cancelled")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 2)
+    }
+
+    func testNoAnswerAboutABatchIsLeftInACache() async throws {
+        let server = try listening { _ in
+            LoopbackServer.answer("200 OK", ["Cache-Control: public, max-age=3600", "ETag: \"unit\""], Array("{}".utf8))
+        }
+        let cache = URLCache(memoryCapacity: 10_000_000, diskCapacity: 0)
+        let client = try client("http://127.0.0.1:\(server.port)/v1") {
+            $0.urlCache = cache
+            $0.requestCachePolicy = .returnCacheDataElseLoad
+        }
+        for _ in 0..<2 { _ = try await client.sendSealed(read) }
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertEqual(cache.currentMemoryUsage, 0)
+    }
+}
+#endif

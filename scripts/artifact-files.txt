@@ -5,8 +5,11 @@ Sources/TrustedRouter/Attestation/Attestation.swift
 Sources/TrustedRouter/Attestation/AttestedSession.swift
 Sources/TrustedRouter/Attestation/DER.swift
 Sources/TrustedRouter/Attestation/ImageBoundary.swift
+Sources/TrustedRouter/Batches/Batches.swift
+Sources/TrustedRouter/Batches/SealedBatchJob.swift
 Sources/TrustedRouter/Batches/SealedBatchTypes.swift
 Sources/TrustedRouter/Batches/SealedBytes.swift
+Sources/TrustedRouter/Batches/SealedCall.swift
 Sources/TrustedRouter/Batches/SealedCreateBody.swift
 Sources/TrustedRouter/Batches/SealedCrypto.swift
 Sources/TrustedRouter/Batches/SealedErrors.swift
@@ -17,9 +20,12 @@ Sources/TrustedRouter/Batches/SealedHeader.swift
 Sources/TrustedRouter/Batches/SealedJSON.swift
 Sources/TrustedRouter/Batches/SealedJobRecord.swift
 Sources/TrustedRouter/Batches/SealedObjects.swift
+Sources/TrustedRouter/Batches/SealedReading.swift
 Sources/TrustedRouter/Batches/SealedRecipient.swift
 Sources/TrustedRouter/Batches/SealedReply.swift
 Sources/TrustedRouter/Batches/SealedResults.swift
+Sources/TrustedRouter/Batches/SealedStored.swift
+Sources/TrustedRouter/Batches/SealedTransport.swift
 Sources/TrustedRouter/Batches/SealedWaiting.swift
 Sources/TrustedRouter/Core/Constants.swift
 Sources/TrustedRouter/Core/Errors.swift

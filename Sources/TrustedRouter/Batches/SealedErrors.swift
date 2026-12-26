@@ -42,7 +42,7 @@ public struct ReplacedBatch: Sendable, Equatable {
 /// Base of the errors about an encrypted batch, its key and its files.
 public class SealedBatchError: Error, LocalizedError, CustomStringConvertible, @unchecked Sendable {
     /// Explanation in plain words. It never holds a key, a request or an answer.
-    public let message: String
+    public internal(set) var message: String
     /// A short stable word for the rule or the answer that stopped the call.
     public let reason: String
     /// For a job made with `replaces`, what the call found of the batch that it replaces.
@@ -51,6 +51,11 @@ public class SealedBatchError: Error, LocalizedError, CustomStringConvertible, @
     init(message: String, reason: String) {
         self.message = message
         self.reason = reason
+    }
+
+    /// Something that the caller gave does not fit the call.
+    static func argument(_ message: String) -> SealedBatchError {
+        SealedBatchError(message: message, reason: "invalid_argument")
     }
 
     /// Human-readable explanation suitable for error presentation.

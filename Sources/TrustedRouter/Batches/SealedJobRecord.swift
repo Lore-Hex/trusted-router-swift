@@ -135,9 +135,11 @@ struct SealedJobRecord: Sendable, Equatable, ContentNotShown {
         }
         return raw
     }
+}
 
-    // MARK: - Reading
+// MARK: - Reading
 
+extension SealedJobRecord {
     fileprivate static func refused(_ message: String, _ reason: String = "job_file_invalid") -> SealedJobFileError {
         SealedJobFileError(message, reason: reason)
     }
