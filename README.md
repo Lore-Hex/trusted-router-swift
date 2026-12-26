@@ -306,12 +306,12 @@ What each call checks before it returns anything:
 A create is sent again, the same bytes, while its outcome is not known and another
 attempt fits in `timeout` seconds: 300 for a create and 60 for a read unless you say
 otherwise. That is so after no answer, a `429`, a `5xx`, a `200` or `202` without a
-receipt that verifies, and a `409` in one of three cases: no error code can be read in
-it (a body over 4,096 bytes is not read), the code is `sealing_key_unknown`, or the
-code is `sealing_key_expired` and no refusal in it verifies. Any other `409` ends the
-create. After a refusal that verifies, the library first looks for the batch by its
-ID, since an earlier attempt may have got through. The first attempt is always made,
-and one under way is not cut short.
+receipt that verifies, and some `409` answers: one with a body over 4,096 bytes, one
+without an error code that the library can read, one with the code
+`sealing_key_unknown`, and one with the code `sealing_key_expired` in which no refusal
+verifies. Any other `409` ends the create. After a refusal that verifies, the library
+first looks for the batch by its ID, since an earlier attempt may have got through.
+The first attempt is always made, and one under way is not cut short.
 
 The library never seals the same requests a second time by itself. If the outcome
 stays unknown, `SealedCreateUncertainError` says that **the batch may exist**, and
