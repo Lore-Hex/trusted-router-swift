@@ -115,6 +115,16 @@ struct BatchJSON {
         SealedJSON.quote(SealedText(text), ascii: false, to: &out)
     }
 
+    /// A list of values that are written already.
+    mutating func write(list items: [[UInt8]]) {
+        add("[")
+        for (place, item) in items.enumerated() {
+            if place > 0 { add(",") }
+            out += item
+        }
+        add("]")
+    }
+
     /// `depth` is the number of objects and lists around the value.
     private mutating func write(_ value: Any, depth: Int) throws {
         guard out.count <= Self.limit else { throw BatchRequest.Refusal.tooLong }

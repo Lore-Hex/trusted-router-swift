@@ -39,6 +39,7 @@ Sources/TrustedRouter/Batches/SealedTrust.swift
 Sources/TrustedRouter/Batches/SealedTrustRoot.swift
 Sources/TrustedRouter/Batches/SealedTrustRootData.swift
 Sources/TrustedRouter/Batches/SealedWaiting.swift
+Sources/TrustedRouter/Batches/UnsealedBatches.swift
 Sources/TrustedRouter/Core/Constants.swift
 Sources/TrustedRouter/Core/Errors.swift
 Sources/TrustedRouter/Core/Options.swift

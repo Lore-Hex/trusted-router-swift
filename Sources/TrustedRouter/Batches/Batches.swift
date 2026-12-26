@@ -10,7 +10,7 @@ import Foundation
 /// answers, and without it nobody can. Both files of a job are readable by their
 /// owner only. Let one program at a time work on a job file: nothing locks it.
 public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    private let client: TrustedRouter
+    let client: TrustedRouter
     private let machine: SealedMachine
 
     init(_ client: TrustedRouter) {

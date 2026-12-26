@@ -1,0 +1,72 @@
+import Foundation
+
+// Batches that the library does not encrypt. They go and come like the client's
+// other calls, and need no platform cryptography and no file.
+
+extension Batches {
+    /// Makes a batch that is not encrypted on this device. No job file is written.
+    ///
+    /// The create goes through the client's ordinary connection. It carries no
+    /// idempotency key, so it is not sent again when its answer is lost: that
+    /// batch may exist. With a `pool` it is an order in the Pool, whose terms go
+    /// as you give them.
+    ///
+    /// - Parameters:
+    ///   - endpoint: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` or
+    ///     `/v1/embeddings`. The last one takes no `pool`.
+    ///   - model: The model of every request, or the grade of a Pool order.
+    ///   - requests: The requests, which go in the clear inside the connection.
+    ///   - pool: The terms of a Pool order.
+    /// - Returns: The batch as the gateway describes it. Its `id` reads it later.
+    public func createUnsealed(
+        endpoint: String, model: String, requests: [BatchRequest], pool: BatchPool? = nil
+    ) async throws -> [String: JSONValue] {
+        let items = try requests.enumerated().map { index, request -> [UInt8] in
+            guard let item = try request.bytes(at: index) else {
+                throw SealedFormatError("create_too_large", "one request alone exceeds the create's 10 MiB", index: index)
+            }
+            return item
+        }
+        var body = BatchJSON()
+        body.add("{\"endpoint\":")
+        body.write(endpoint)
+        body.add(",\"model\":")
+        body.write(model)
+        if let pool {
+            for (place, term) in pool.given.enumerated() {
+                body.add(place == 0 ? ",\"pool\":{" : ",")
+                body.write(term.name)
+                body.add(":")
+                body.write(term.value)
+            }
+            body.add("}")
+        }
+        body.add(",\"requests\":")
+        body.write(list: items)
+        body.add("}")
+        return try await unsealed("POST", "", Data(body.out))
+    }
+
+    /// Reads a batch that was made with `createUnsealed`, by its id. Once it has
+    /// ended, its results are in it.
+    public func retrieveUnsealed(_ id: String) async throws -> [String: JSONValue] {
+        // Nothing but an id goes into the path.
+        guard (try? SealedForm.batchId(id)) != nil else { throw SealedBatchError.argument("not a batch id") }
+        return try await unsealed("GET", "/" + id, nil)
+    }
+
+    /// These routes are at the root of the client's own host. An absolute
+    /// address is never moved to another region, and has no telemetry.
+    private func unsealed(_ method: String, _ rest: String, _ body: Data?) async throws -> [String: JSONValue] {
+        try await client.request(
+            method: method, path: client.apiHostRoot + SealedCall.batchesPath + rest, body: body)
+    }
+}
+
+extension BatchPool {
+    /// The terms that are there, by the names that they have in a create.
+    fileprivate var given: [(name: String, value: String)] {
+        [("max_price", maxPrice), ("finish_within", finishWithin), ("on_deadline", onDeadline),
+         ("min_privacy", minPrivacy)].compactMap { name, value in value.map { (name, $0) } }
+    }
+}
