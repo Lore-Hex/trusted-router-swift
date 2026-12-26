@@ -421,9 +421,10 @@ Encrypted batches have these limits in this client:
 - **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
   body's, which is about 7.5 MiB of requests.
 - **256 objects and lists in one another** at most, empty ones too, in a request with
-  its `custom_id` and in all JSON that is read, with up to 4 million values in an answer
-  of the gateway and 32 million in an opened one. An opened answer beyond that has no
-  `response`, `error` or `customId`, and its `plaintext` is there all the same.
+  its `custom_id` and in all JSON that is read. An answer of the gateway can have up to
+  4 million values and an opened one 16 million, where an object counts as 21. An opened
+  answer beyond that has no `response`, `error` or `customId`, and its `plaintext` is
+  there all the same.
 - **1,024 characters** at most in a number that the library itself has to check, in the
   signed summary, say. The numbers in a `response` have no such limit.
 

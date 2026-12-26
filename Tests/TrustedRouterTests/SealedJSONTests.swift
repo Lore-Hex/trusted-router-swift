@@ -169,15 +169,23 @@ final class SealedJSONTests: XCTestCase {
             XCTAssertNotNil(read(around(SealedJSON.maxDepth - 1)), empty)
             XCTAssertNil(read(around(SealedJSON.maxDepth)), empty)
         }
+        // An object counts as 21 values, an empty one too, and all else as one.
+        let small = Array(repeating: "{\"\":0}", count: 1000).joined(separator: ",")
+        let counts: [(text: String, values: Int)] = [
+            ("0", 1), ("[]", 1), ("{}", 21), ("[1,[2],3]", 5), ("[true,\"a\",null]", 4),
+            ("{\"a\":{\"b\":null},\"c\":[]}", 44), ("{\"a\":0,\"a\":0}", 23), ("[\(small)]", 22_001)
+        ]
+        for (text, values) in counts {
+            XCTAssertNotNil(SealedJSON.read(Array(text.utf8), maxValues: values), "\(values)")
+            XCTAssertNil(SealedJSON.read(Array(text.utf8), maxValues: values - 1), "\(values)")
+        }
         let list = Array("[1,[2],3]".utf8)
-        XCTAssertNotNil(SealedJSON.read(list, maxValues: 5))
-        XCTAssertNil(SealedJSON.read(list, maxValues: 4))
         XCTAssertNotNil(SealedJSON.read(list, maxText: list.count))
         XCTAssertNil(SealedJSON.read(list, maxText: list.count - 1))
         // The README gives the numbers of levels and of values.
         XCTAssertEqual(SealedJSON.maxText, 536_870_912)
         XCTAssertEqual(SealedJSON.maxDepth, 256)
-        XCTAssertEqual([SealedJSON.maxValues, SealedJSON.maxOpenedValues], [4_000_000, 32_000_000])
+        XCTAssertEqual([SealedJSON.maxValues, SealedJSON.maxOpenedValues], [4_000_000, 16_000_000])
     }
 
     func testThePublicForm() throws {

@@ -424,6 +424,34 @@ final class SealedReadingTests: XCTestCase {
         XCTAssertEqual(results.map { String(decoding: $0.plaintext, as: UTF8.self) }, texts)
     }
 
+    /// Small objects take far more memory than their text. So there is a limit, and an answer beyond it is given as
+    /// it opened.
+    func testAnAnswerOfVeryManyObjectsIsGivenAsItOpened() async throws {
+        let world = try SealedWorld(self)
+        let (job, batch) = try await world.given()
+        let gateway = world.gateway
+        // 21 for each object, and 25 for the answer around them: the object itself, a name, two lists and a number.
+        let (objects, numbers) = (16_000_000 - 25).quotientAndRemainder(dividingBy: 21)
+        let text = { (numbers: Int) in
+            "{\"custom_id\":\"many\",\"error\":[0],\"response\":[" + String(repeating: "0,", count: numbers)
+                + String(repeating: "{},", count: objects - 1) + "{}]}"
+        }
+        let texts = [text(numbers), text(numbers + 1), try gateway.plaintext(batch, 2)]
+        gateway.nextRead(try gateway.finished(batch, answers: texts.enumerated().map { index, text in
+            try gateway.answer(batch, index, plaintext: text)
+        }))
+        let results = try await all(job.results())
+        XCTAssertEqual(results.map(\.customId), ["many", nil, "third"])
+        XCTAssertEqual(results.map(\.error), [.array([.integer(0)]), nil, nil])
+        guard case .array(let entries)? = results[0].response else { return XCTFail("no list") }
+        XCTAssertEqual(entries.count, objects + numbers)
+        XCTAssertNil(results[1].response)
+        XCTAssertNotNil(results[2].response)
+        for (result, text) in zip(results, texts) {
+            XCTAssertTrue(result.plaintext == Data(text.utf8), "\(result.index)")
+        }
+    }
+
     func testTheAnswersOfAPoolOrderComeFromTheRunsThatItsSummaryKeeps() async throws {
         let world = try SealedWorld(self)
         let pool = try SealedPoolAsSent(maxPrice: "85%", finishWithin: "4h", onDeadline: "cancel", minPrivacy: nil)

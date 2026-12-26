@@ -78,8 +78,9 @@ extension Batches {
         let given = raw.starts(with: [0xEF, 0xBB, 0xBF]) ? raw.dropFirst(3) : raw
         let text = SealedBytes.utf8(given.isEmpty ? "{}" : SealedBytes.string(given))
         // Not with JSONDecoder: it calls itself for each object and list in another one, and some
-        // hundred of them take more stack than a task has, which ends the process.
-        guard let read = SealedJSON.read(text, maxValues: text.count), case .object(let batch) = read.value.publicValue
+        // hundred of them take more stack than a task has, which ends the process. The number of
+        // values has no limit here, as in the client's other calls.
+        guard let read = SealedJSON.read(text, maxValues: .max), case .object(let batch) = read.value.publicValue
         else {
             throw DecodingError.dataCorrupted(DecodingError.Context(
                 codingPath: [], debugDescription: "the answer is not a JSON object, or has more than 256 levels"))

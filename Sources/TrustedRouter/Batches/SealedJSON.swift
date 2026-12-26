@@ -375,12 +375,12 @@ enum SealedJSON {
     /// The longest text that is read, about what a JavaScript runtime takes.
     static let maxText = 512 * 1024 * 1024
     static let maxDepth = 256
-    /// How many values a text may hold. The largest answer of the gateway, one
-    /// of 50,000 requests, has some 300,000.
+    /// How many values a text may hold, where an object counts as 21. The largest
+    /// answer of the gateway, one of 50,000 requests, comes to some 1,300,000.
     static let maxValues = 4_000_000
     /// The same for an opened answer, which the gateway has signed: a long list
     /// of embeddings has millions of numbers.
-    static let maxOpenedValues = 32_000_000
+    static let maxOpenedValues = 16_000_000
 
     /// Valid UTF-8 (`isUTF8`) that is one JSON value, or nil.
     static func read(
@@ -620,8 +620,11 @@ private struct SealedJSONReader: ContentNotShown {
     }
 
     private mutating func begin() -> Step? {
-        guard let first = peek(), valuesLeft > 0 else { return nil }
-        valuesLeft -= 1
+        guard let first = peek() else { return nil }
+        // An object counts as 21 values: it takes far more memory than the few bytes that can spell it.
+        let values = first == UInt8(ascii: "{") ? 21 : 1
+        guard valuesLeft >= values else { return nil }
+        valuesLeft -= values
         switch first {
         case UInt8(ascii: "{"), UInt8(ascii: "["):
             // An empty one counts too, as it does where a request is written.

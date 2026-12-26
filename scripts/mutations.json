@@ -2781,9 +2781,23 @@
   {
     "name": "sealed JSON: how many values a text has",
     "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
-    "before": "guard let first = peek(), valuesLeft > 0 else { return nil }",
-    "after": "guard let first = peek(), valuesLeft > .min else { return nil }",
+    "before": "        guard valuesLeft >= values else { return nil }\n",
+    "after": "",
     "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
+  },
+  {
+    "name": "sealed JSON: an object counts as many values",
+    "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
+    "before": "let values = first == UInt8(ascii: \"{\") ? 21 : 1",
+    "after": "let values = 1",
+    "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
+  },
+  {
+    "name": "sealed JSON: how many values an opened answer has",
+    "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
+    "before": "static let maxOpenedValues = 16_000_000",
+    "after": "static let maxOpenedValues = 16_000_001",
+    "test": "SealedReadingTests/testAnAnswerOfVeryManyObjectsIsGivenAsItOpened"
   },
   {
     "name": "sealed JSON: the depth of a text",
@@ -5541,7 +5555,7 @@
     "file": "Sources/TrustedRouter/Batches/UnsealedBatches.swift",
     "before": "method: method, path: client.apiHostRoot + SealedCall.batchesPath + rest, body: body)",
     "after": "method: method, path: SealedCall.batchesPath + rest, body: body)",
-    "test": "UnsealedBatchTests/testABatchIsReadByItsIdAndNothingElseGoesIntoThePath"
+    "test": "UnsealedBatchTests/testAnUnsealedBatchIsSentAsItIs"
   },
   {
     "name": "unsealed batches: the terms that are there",
@@ -5560,8 +5574,15 @@
   {
     "name": "unsealed batches: the reader of an answer",
     "file": "Sources/TrustedRouter/Batches/UnsealedBatches.swift",
-    "before": "        guard let read = SealedJSON.read(text, maxValues: text.count), case .object(let batch) = read.value.publicValue\n        else {",
+    "before": "        guard let read = SealedJSON.read(text, maxValues: .max), case .object(let batch) = read.value.publicValue\n        else {",
     "after": "        guard let batch = try? JSONDecoder().decode([String: JSONValue].self, from: Data(text)) else {",
+    "test": "UnsealedBatchTests/testAnAnswerThatIsNoJSONObjectIsAnError"
+  },
+  {
+    "name": "unsealed batches: the number of values in an answer",
+    "file": "Sources/TrustedRouter/Batches/UnsealedBatches.swift",
+    "before": "        guard let read = SealedJSON.read(text, maxValues: .max), case .object(let batch) = read.value.publicValue\n        else {",
+    "after": "        guard let read = SealedJSON.read(text, maxValues: text.count), case .object(let batch) = read.value.publicValue\n        else {",
     "test": "UnsealedBatchTests/testAnAnswerWithManyLevelsIsReadOrIsAnErrorAndEndsNothing"
   },
   {
