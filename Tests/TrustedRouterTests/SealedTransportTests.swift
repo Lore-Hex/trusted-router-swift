@@ -292,12 +292,8 @@ final class SealedTransportTests: XCTestCase {
         while server.requests.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
         let begun = Date()
         task.cancel()
-        do {
-            _ = try await task.value
-            XCTFail("not cancelled")
-        } catch {
-            XCTAssertTrue(error is CancellationError, "\(error)")
-        }
+        guard let ended = await outcome(of: task, within: 20) else { return XCTFail("the call did not end") }
+        await assertCancelled { try ended.get() }
         XCTAssertLessThan(Date().timeIntervalSince(begun), 2)
         for _ in 0..<500 where server.open > 0 { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(server.open, 0)

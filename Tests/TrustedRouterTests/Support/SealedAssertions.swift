@@ -34,7 +34,20 @@ extension XCTestCase {
         let task = Task(operation: run)
         begun.add(task)
         gate.signal()
-        await assertCancelled(line: line, file: file) { try await task.value }
+        guard let ended = await outcome(of: task, within: 20) else {
+            return XCTFail("the call did not end", file: file, line: line)
+        }
+        await assertCancelled(line: line, file: file) { try ended.get() }
+    }
+
+    /// How a task ends, or nil when it does not end in this time. Nothing of the
+    /// library is used here: it can be what does not end.
+    func outcome<T: Sendable>(of task: Task<T, Error>, within seconds: UInt64) async -> Result<T, Error>? {
+        let ended = Seen<Result<T, Error>>()
+        let watch = Task { ended.add(await task.result) }
+        for _ in 0..<seconds * 200 where ended.all.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
+        watch.cancel()
+        return ended.all.first
     }
 
     /// Runs what has to end with an error of a create, of exactly this kind, and gives the error.
