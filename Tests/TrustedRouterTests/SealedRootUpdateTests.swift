@@ -233,6 +233,7 @@ final class SealedRootUpdateTests: XCTestCase {
                 for place in 0..<62 { $0["keys"]!["\(place)"] = MadeRepository.key(CurveSigner()) }
             }),
             ("a number that is not whole", { $0["x-unit"] = .spelled("1.5") }),
+            ("one that others follow", { $0["a-unit"] = .spelled("1.5") }),
             ("a number with an exponent", { $0["x-unit"] = .spelled("1e2") }),
             ("minus zero", { $0["x-unit"] = .spelled("-0") })
         ]
