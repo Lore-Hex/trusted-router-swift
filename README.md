@@ -16,7 +16,7 @@ let package = Package(
     name: "MyApp",
     platforms: [.macOS(.v13)],
     dependencies: [
-        .package(url: "https://github.com/Lore-Hex/trusted-router-swift.git", from: "0.9.2")
+        .package(url: "https://github.com/Lore-Hex/trusted-router-swift.git", from: "0.10.0")
     ],
     targets: [
         .executableTarget(name: "MyApp", dependencies: [

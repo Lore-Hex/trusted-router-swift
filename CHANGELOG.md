@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - End-to-end encrypted batches, as `client.batches`. `create` checks the gateway's
   sealing key, encrypts each request on your machine, and keeps the job in a job file
