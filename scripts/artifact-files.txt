@@ -10,9 +10,12 @@ Sources/TrustedRouter/Batches/SealedBytes.swift
 Sources/TrustedRouter/Batches/SealedCreateBody.swift
 Sources/TrustedRouter/Batches/SealedCrypto.swift
 Sources/TrustedRouter/Batches/SealedErrors.swift
+Sources/TrustedRouter/Batches/SealedEvidence.swift
+Sources/TrustedRouter/Batches/SealedFiles.swift
 Sources/TrustedRouter/Batches/SealedHPKE.swift
 Sources/TrustedRouter/Batches/SealedHeader.swift
 Sources/TrustedRouter/Batches/SealedJSON.swift
+Sources/TrustedRouter/Batches/SealedJobRecord.swift
 Sources/TrustedRouter/Batches/SealedObjects.swift
 Sources/TrustedRouter/Batches/SealedRecipient.swift
 Sources/TrustedRouter/Batches/SealedReply.swift

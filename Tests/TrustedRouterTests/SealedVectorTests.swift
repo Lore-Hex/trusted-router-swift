@@ -13,7 +13,7 @@ final class SealedVectorTests: XCTestCase {
         "deletion-marker.json": "a stored object that only the gateway reads",
         "gateway/pool-job.json": "SealedPoolTests",
         "job-file.json": "SealedJobTests",
-        "sealing-document.json": "SealedKeyTests",
+        "sealing-document.json": "SealedEvidenceTests",
         "tool.json": "SealedToolVectorTests",
         "primitives/hpke-rfc9180.json": "SealedHPKETests",
         "primitives/hpke-pq.json": "ML-KEM-768 and X-Wing, which this library does not carry",
