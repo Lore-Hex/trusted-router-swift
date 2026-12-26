@@ -14,6 +14,7 @@ struct SealedMachine: Sendable {
     /// Waits, and ends with CancellationError as soon as the task is cancelled.
     var sleep: @Sendable (_ seconds: TimeInterval) async throws -> Void
     var files = SealedFiles()
+    var draws = SealedDraws()
     /// Checks the gateway's sealing key before anything is sealed to it.
     var checker: any SealingKeyChecker
 
@@ -32,6 +33,18 @@ struct SealedMachine: Sendable {
     @Sendable static func passed() -> TimeInterval {
         let passed = begun.duration(to: .now).components
         return TimeInterval(passed.seconds) + TimeInterval(passed.attoseconds) / 1e18
+    }
+}
+
+/// What a create draws at random. Two batches with one of these in common would
+/// share more than they may, so the library always draws anew, and nothing
+/// outside this module can put anything else here. The shared vectors do.
+struct SealedDraws: Sendable {
+    var sealId: @Sendable () throws -> [UInt8] = { try SealedCrypto.random(16) }
+    var resultSeed: @Sendable () throws -> [UInt8] = { try SealedCrypto.random(32) }
+    /// An HPKE context to this recipient, with an encapsulation of its own.
+    var sender: @Sendable (_ recipient: [UInt8], _ info: [UInt8]) throws -> SealedSender = { recipient, info in
+        try SealedSender(recipient: recipient, info: info)
     }
 }
 
@@ -103,6 +116,35 @@ enum SealedWords {
         let document = try unlessRefused { try SealedAnswers.read(answer.body, limit: limit, "answer") }
         guard let code = document.flatMap(SealedAnswers.errorCode) else { return nil }
         return codes.contains(code) ? code : unknownCode
+    }
+
+    /// The field of the create that the answer's error is about, as it stands there.
+    static func errorParam(_ answer: SealedHTTPAnswer) throws -> SealedText? {
+        let document = try unlessRefused {
+            try SealedAnswers.read(answer.body, limit: SealedLimits.createReply, "answer")
+        }
+        return document?["error"]?["param"]?.string
+    }
+
+    /// The model and the terms of a Pool order, by the name that an answer gives
+    /// them in `error.param`, and what may be there.
+    static let poolTakes = [
+        "model": "A Pool order takes a grade as its model: \"advanced\", \"professional\" or \"efficient\", with or "
+            + "without \"trustedrouter/\" in front.",
+        "pool.max_price": "A Pool order takes as maxPrice a percentage from \"0.01%\" to \"10000%\", with at most two "
+            + "decimal places (\"85%\", say).",
+        "pool.finish_within": "A sealed Pool order takes a finishWithin from 60 seconds to three days, as a whole "
+            + "number with s, m, h or d (\"4h\", say), and not \"instant\".",
+        "pool.on_deadline": "A sealed Pool order needs onDeadline: \"cancel\". Left out, it means \"spot\", which a "
+            + "sealed order cannot have.",
+        "pool.min_privacy": "A sealed Pool order takes \"confidential\" as minPrivacy, or none."
+    ]
+
+    /// What the answer names of the create, when that is the model, the pool or
+    /// one of its terms. No other name goes into an error.
+    static func param(_ answer: SealedHTTPAnswer) throws -> String? {
+        guard let given = try errorParam(answer) else { return nil }
+        return (["pool"] + poolTakes.keys).first { given.isSame(as: $0) }
     }
 
     /// What came back, in a few words.

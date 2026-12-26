@@ -8,12 +8,6 @@ final class SealedReadingTests: XCTestCase {
     private let other = SignerForTests()
     private let main = "orders.sealed.json"
 
-    private func all(_ results: SealedBatchResults) async throws -> [SealedBatchResult] {
-        var taken: [SealedBatchResult] = []
-        for try await result in results { taken.append(result) }
-        return taken
-    }
-
     /// Runs what has to end with a read error, and gives the error.
     @discardableResult
     private func readError<T>(
@@ -35,15 +29,6 @@ final class SealedReadingTests: XCTestCase {
         let error = await refused(reason, line: line, run) as? SealedCheckError
         XCTAssertEqual(error?.check, check, line: line)
         if let index { XCTAssertEqual(error?.index, index, line: line) }
-    }
-
-    private func assertCancelled<T>(line: UInt = #line, _ run: () async throws -> T) async {
-        do {
-            _ = try await run()
-            XCTFail("not cancelled", line: line)
-        } catch {
-            XCTAssertTrue(error is CancellationError, "\(error)", line: line)
-        }
     }
 
     // MARK: - refresh
@@ -300,28 +285,10 @@ final class SealedReadingTests: XCTestCase {
 
     // MARK: - Cancellation
 
-    /// Runs a call in a task of its own, which it is given to cancel.
-    private func cancelling<T: Sendable>(
-        _ world: SealedWorld, line: UInt = #line, _ run: @escaping @Sendable () async throws -> T,
-        when: (@escaping @Sendable () -> Void) -> Void
-    ) async {
-        let begun = Seen<Task<T, Error>>()
-        let gate = DispatchSemaphore(value: 0)
-        when {
-            gate.wait()
-            gate.signal()
-            begun.all.first?.cancel()
-        }
-        let task = Task(operation: run)
-        begun.add(task)
-        gate.signal()
-        await assertCancelled(line: line) { try await task.value }
-    }
-
     func testACallThatIsCancelledWhileItsReadIsUnderWayEndsAndAsksNoMore() async throws {
         let world = try SealedWorld(self)
         let (job, _) = try await world.given()
-        await cancelling(world) { try await job.refresh() } when: { cancel in
+        await cancelling { try await job.refresh() } when: { cancel in
             world.gateway.nextRead { _ in
                 cancel()
                 // It never answers. Only the cancellation ends the read.
@@ -331,7 +298,7 @@ final class SealedReadingTests: XCTestCase {
         }
         XCTAssertEqual(world.gateway.seen.count, 1)
         // A call that is cancelled before it begins asks for nothing.
-        await cancelling(world) {
+        await cancelling {
             while !Task.isCancelled { await Task.yield() }
             return try await job.refresh()
         } when: { cancel in Task { cancel() } }
@@ -344,7 +311,7 @@ final class SealedReadingTests: XCTestCase {
             let world = try SealedWorld(self)
             let (job, _) = try await world.given()
             world.gateway.nextRead { _ in refusing(503, "unit") }
-            await cancelling(world) { try await call(job) } when: { cancel in
+            await cancelling { try await call(job) } when: { cancel in
                 world.onPause = { _ in
                     cancel()
                     // As the library's own pause: it ends as soon as its task is cancelled.

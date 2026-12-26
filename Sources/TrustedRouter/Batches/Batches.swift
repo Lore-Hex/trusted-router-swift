@@ -24,6 +24,99 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
         self.machine = machine
     }
 
+    /// Makes an encrypted batch.
+    ///
+    /// The library gets the gateway's sealing key and checks it, encrypts each
+    /// request, writes the job file and the encrypted body beside it (its name
+    /// with `.body`), sends the create, checks the signed receipt, marks the job
+    /// file accepted and removes the stored body. If a check of the key fails
+    /// (``SealingKeyError``), nothing is sealed, no batch is sent, and no file is
+    /// left.
+    ///
+    /// A create whose outcome is not known is sent again, the same bytes, while
+    /// `timeout` allows. After that ``SealedCreateUncertainError`` says that the
+    /// batch may exist, and both files stay. The library never seals the same
+    /// requests a second time by itself.
+    /// ``create(jobFile:resultKey:timeout:)`` sends the stored bytes again.
+    ///
+    /// With a `pool` the batch is an order in the Pool, with a grade as its
+    /// `model` (`professional`, say) and terms such as `BatchPool(maxPrice:
+    /// "85%", finishWithin: "4h", onDeadline: "cancel")`. For now an encrypted
+    /// order takes a `finishWithin` from 60 seconds to three days, and not
+    /// `"instant"`. Its `onDeadline` has to be given, as `"cancel"`: left out, it
+    /// means `"spot"`, which an encrypted order cannot have. Its `minPrivacy` is
+    /// `"confidential"`, or left out. The terms are sent as you give them. Terms
+    /// without a valid form (an empty text, say) end the call with
+    /// ``SealedFormatError``, before anything is sealed or sent. A term that the
+    /// gateway does not take ends it with ``SealedCreateError``, whose `param`
+    /// names it. The create does not check the credit for the order. If the
+    /// gateway records a refusal for too little credit, the job ends as `failed`.
+    /// If it first records that the time to place the order is over (one hour
+    /// from the create, or `finishWithin` if that is shorter), the job ends as
+    /// `expired`. Neither costs anything.
+    ///
+    /// What goes wrong with the batch is a ``SealedBatchError`` of one kind or
+    /// another. An error of another family that comes after the files were
+    /// written, `CancellationError` for one, leaves both in place: the batch may
+    /// exist if an attempt was made before it.
+    ///
+    /// - Parameters:
+    ///   - endpoint: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` or
+    ///     `/v1/embeddings`. The last one takes no `pool`.
+    ///   - model: The model of every request, or the grade of a Pool order.
+    ///   - requests: At most 50,000, and about 7.5 MiB in all.
+    ///   - jobFile: Where the job is kept. No file may have this name yet, nor
+    ///     the name with `.body` in place of `.json`. A relative path starts in
+    ///     the folder that the process is in when the call begins.
+    ///   - pool: The terms of a Pool order.
+    ///   - keepCustomIds: False leaves the list of `customId`s out of the job file.
+    ///   - replaces: The job file of a batch whose requests these are, sealed
+    ///     again on your word: a second batch may then run and be charged beside
+    ///     the first. It names only a job that is not known to be accepted.
+    ///   - resultKey: A result key of your own. Without one the library makes
+    ///     one, whose private seed is then in the job file.
+    ///   - timeout: Seconds within which another attempt may start, counted from
+    ///     the first one. The first one is always made, and one under way is not
+    ///     cut short.
+    public func create(
+        endpoint: String, model: String, requests: [BatchRequest], jobFile: String, pool: BatchPool? = nil,
+        keepCustomIds: Bool = true, replaces: String? = nil, resultKey: (any ExternalResultKey)? = nil,
+        timeout: TimeInterval = 300
+    ) async throws -> SealedBatchJob {
+        try SealedCrypto.requirePlatform()
+        let call = try self.call(timeout: timeout, resultKey)
+        // Both paths start in the folder that the process is in now.
+        let whole = try SealedPlace.whole(jobFile)
+        let old = try replaces.map { ($0, try SealedPlace.whole($0)) }
+        let place = try SealedPlace(jobFile, whole: whole)
+        let record = try await call.create(place, SealedNewBatch(
+            endpoint: endpoint, model: model, requests: requests, pool: pool, keepCustomIds: keepCustomIds,
+            replaces: try old.map { try SealedPlace(ofJob: $0, whole: $1) }))
+        return try job(place, record, resultKey)
+    }
+
+    /// Sends the stored body of a batch again, byte for byte, when the outcome of
+    /// its create is not known.
+    ///
+    /// Nothing is sealed, and the sealing key is not looked at again. A job that
+    /// is accepted already is given as it is. When the stored body is gone, the
+    /// batch is read by its id instead.
+    ///
+    /// - Parameters:
+    ///   - jobFile: Its path. A relative one starts in the folder that the
+    ///     process is in when the call begins.
+    ///   - resultKey: The job's result key, when it is kept elsewhere.
+    ///   - timeout: Seconds within which another attempt may start, counted from
+    ///     the first one. The first one is always made.
+    public func create(
+        jobFile: String, resultKey: (any ExternalResultKey)? = nil, timeout: TimeInterval = 300
+    ) async throws -> SealedBatchJob {
+        try SealedCrypto.requirePlatform()
+        let call = try self.call(timeout: timeout, resultKey)
+        let place = try SealedPlace(ofJob: jobFile, whole: try SealedPlace.whole(jobFile))
+        return try job(place, try await call.resend(place), resultKey)
+    }
+
     /// Opens a job file, which is checked to hold together. Nothing is sent.
     ///
     /// - Parameters:

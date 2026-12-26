@@ -60,7 +60,7 @@ final class SealedGateway: @unchecked Sendable {
 
     /// The epoch whose key is answered now. The gateway still opens for the earlier ones.
     var epoch: SealedHolder { held { $0.epochs.last! } }
-    func renew() { held { $0.epochs.append(SealedHolder()) } }
+    func renew(_ epoch: SealedHolder = SealedHolder()) { held { $0.epochs.append(epoch) } }
 
     var jobs: [GatewayJob] { held(\.jobs) }
     var seen: [SeenRequest] { held(\.seen) }
@@ -73,6 +73,8 @@ final class SealedGateway: @unchecked Sendable {
     func nextCreate(_ answers: Answer...) { held { $0.answers["create", default: []] += answers } }
     func nextRead(_ answers: Answer...) { held { $0.answers["read", default: []] += answers } }
     func nextRead(_ document: MadeJSON) { nextRead { _ in replying(200, document) } }
+    /// From now on it answers by itself.
+    func dropAnswers() { held { $0.answers = [:] } }
     private func next(_ kind: String) -> Answer? {
         held { $0.answers[kind]?.isEmpty == false ? $0.answers[kind]?.removeFirst() : nil }
     }
@@ -311,6 +313,18 @@ let unitOrders = [
     #"{"custom_id":"third","body":{"messages":[],"temperature":0.5}}"#
 ].map { Array($0.utf8) }
 
+/// The same orders as a caller gives them.
+let unitRequests = [
+    BatchRequest(customId: "first", body: ["messages": [["role": "user", "content": "Hello."]]]),
+    BatchRequest(customId: "second", body: ["messages": [["role": "user", "content": "Bonjour, caf\u{e9}."]]]),
+    BatchRequest(customId: "third", body: ["messages": [Any](), "temperature": 0.5])
+]
+
+/// No answer comes.
+let lost: SealedGateway.Answer = { _ in throw URLError(.networkConnectionLost) }
+/// What a gateway answers that does not know the `seal` block.
+let unknownSeal: SealedGateway.Answer = { _ in refusing(400, "bad_request", param: "seal") }
+
 /// The production checks on evidence that the test makes: the list and the key set
 /// of the epoch that the gateway answers with, and one authority for all tests.
 final class StandInChecker: SealingKeyChecker, @unchecked Sendable {
@@ -374,6 +388,29 @@ final class SealedWorld: @unchecked Sendable {
 
     func batches(_ client: TrustedRouter? = nil, files calls: SealedFileCalls = SealedFileCalls()) throws -> Batches {
         Batches(try client ?? self.client(), leavingProductionTrustForTests: machine(calls))
+    }
+
+    /// A create of the unit orders, but for what a test changes.
+    @discardableResult
+    func create(
+        _ name: String = "orders.sealed.json", requests: [BatchRequest] = unitRequests,
+        endpoint: String = "/v1/chat/completions", model: String = "unit/model", pool: BatchPool? = nil,
+        keepCustomIds: Bool = true, replaces: String? = nil, resultKey: (any ExternalResultKey)? = nil,
+        timeout: TimeInterval = 300, by client: TrustedRouter? = nil, files calls: SealedFileCalls = SealedFileCalls()
+    ) async throws -> SealedBatchJob {
+        try await batches(client, files: calls).create(
+            endpoint: endpoint, model: model, requests: requests, jobFile: folder.file(name), pool: pool,
+            keepCustomIds: keepCustomIds, replaces: replaces.map(folder.file), resultKey: resultKey, timeout: timeout)
+    }
+
+    /// The stored bytes again, as another process sends them.
+    @discardableResult
+    func resend(
+        _ name: String = "orders.sealed.json", resultKey: (any ExternalResultKey)? = nil, timeout: TimeInterval = 300,
+        by client: TrustedRouter? = nil, files calls: SealedFileCalls = SealedFileCalls()
+    ) async throws -> SealedBatchJob {
+        try await batches(client, files: calls).create(
+            jobFile: folder.file(name), resultKey: resultKey, timeout: timeout)
     }
 
     func stored(_ name: String = "orders.sealed.json") throws -> SealedJobRecord {

@@ -68,11 +68,12 @@ struct SealedHolder: Sendable {
     let tokens: TokenSigner
     let kid = "unit-1"
 
-    init(now: Int64 = unitNow, tokens: TokenSigner = .unit) {
+    /// With `publicHalf` it publishes another key than the one that it opens with.
+    init(now: Int64 = unitNow, tokens: TokenSigner = .unit, publicHalf: [UInt8]? = nil) {
         self.now = now
         self.tokens = tokens
         recipient = try! SealedHPKE.privateHalf(seed: try! SealedCrypto.random(32))
-        publicHalf = try! SealedCrypto.x25519Public(recipient)
+        self.publicHalf = try! publicHalf ?? SealedCrypto.x25519Public(recipient)
         epochId = hexText(try! SealedCrypto.random(16))
     }
 

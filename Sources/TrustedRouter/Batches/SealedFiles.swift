@@ -49,6 +49,9 @@ struct SealedFileCalls: Sendable {
     /// Gives a file the name of another one, which it replaces.
     var replace: @Sendable (_ from: String, _ name: String) -> Int32 = { from, name in rename(from, name) }
 
+    /// Takes a name away, and the file with its last one.
+    var remove: @Sendable (_ path: String) -> Int32 = { path in unlink(path) }
+
     /// Reads at most `count` bytes into `buffer`.
     var read: @Sendable (_ file: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int
         = { file, buffer, count in
@@ -216,9 +219,9 @@ struct SealedFiles: Sendable {
         return "\(folder).\(name).\(SealedBytes.hex(random)).tmp"
     }
 
-    private static func removeQuietly(_ file: String) {
+    private func removeQuietly(_ file: String) {
         // It is gone already, or it stays under its private name.
-        _ = unlink(file)
+        _ = calls.remove(file)
     }
 
     // MARK: - Writing
@@ -240,7 +243,7 @@ struct SealedFiles: Sendable {
         close(taken)
         guard calls.replace(temporary, file) == 0 else {
             let error = Self.systemError()
-            Self.removeQuietly(file)
+            removeQuietly(file)
             throw error
         }
     }
@@ -305,7 +308,7 @@ struct SealedFiles: Sendable {
         func discard() {
             if let descriptor { close(descriptor) }
             descriptor = nil
-            SealedFiles.removeQuietly(temporary)
+            files.removeQuietly(temporary)
         }
 
         private func finish() throws {
@@ -402,7 +405,7 @@ struct SealedFiles: Sendable {
         close(taken)
         guard calls.replace(file, temporary) == 0 else {
             let error = Self.systemError()
-            Self.removeQuietly(temporary)
+            removeQuietly(temporary)
             throw error
         }
         guard try SealedFileInfo(named: temporary) == checked || calls.nameNew(temporary, file) == 0 else {
@@ -410,7 +413,7 @@ struct SealedFiles: Sendable {
                 "the stored body changed during cleanup. The moved file is \(SealedPlace.lastName(temporary))",
                 reason: "body_changed", path: temporary)
         }
-        Self.removeQuietly(temporary)
+        removeQuietly(temporary)
         _ = syncFolder(of: file)
     }
 

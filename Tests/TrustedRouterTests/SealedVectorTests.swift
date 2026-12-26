@@ -32,6 +32,9 @@ final class SealedVectorTests: XCTestCase {
 
     func testEveryFileIsRunOrNamed() async throws {
         XCTAssertEqual(SealedVectors.files(), (Array(runners.keys) + Array(Self.elsewhere.keys)).sorted())
+        let named = Self.elsewhere.values.filter { $0.hasSuffix("Tests") }
+        XCTAssertEqual(named.count, 5)
+        for name in named { XCTAssertNotNil(NSClassFromString("TrustedRouterTests.\(name)"), name) }
         for file in runners.keys.sorted() { try await run(file) }
     }
 
