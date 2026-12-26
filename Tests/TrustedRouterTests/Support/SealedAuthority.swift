@@ -143,12 +143,15 @@ struct SealedAuthority {
         edits.timestamp(&stamp)
         let time = bigEndian(Int(truncatingIfNeeded: stamp.milliseconds), 8)
         let extensions = bigEndian(stamp.extensions.count, 2) + stamp.extensions
-        var covered: [UInt8] = [stamp.version, 0] + time + [0, 1] + sha(stamp.issuerInfo)
+        var covered: [UInt8] = [stamp.version, 0]
+        covered += time + [0, 1] + sha(stamp.issuerInfo)
         covered += bigEndian(stamp.before.count, 3) + stamp.before + extensions + stamp.more
         var signature = stamp.log.sign(covered)
         stamp.signature(&signature)
-        let item = [stamp.version] + stamp.logId + time + extensions + stamp.algorithms
-            + bigEndian(signature.count, 2) + signature
+        // In steps: Swift 6.0 gives up on the type of one long sum.
+        var item: [UInt8] = [stamp.version]
+        item += stamp.logId + time + extensions
+        item += stamp.algorithms + bigEndian(signature.count, 2) + signature
         let list = bigEndian(item.count, 2) + item
         var content = bigEndian(list.count, 2) + list
         edits.timestamps(&content)

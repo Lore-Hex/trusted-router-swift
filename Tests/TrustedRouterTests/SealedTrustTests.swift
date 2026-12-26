@@ -296,8 +296,8 @@ final class SealedTrustTests: XCTestCase {
             let checker = checker(table)
             table.before = { asked in
                 guard asked == url else { return }
-                withUnsafeCurrentTask { $0?.cancel() }
-                while !Task.isCancelled { await Task.yield() }
+                // It ends as soon as the cancellation of the check reaches it.
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
             let task = Task { try await self.check(checker) }
             while !table.fetched.contains(where: { $0.url == url }) { await Task.yield() }

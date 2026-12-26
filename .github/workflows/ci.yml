@@ -37,6 +37,18 @@ jobs:
           name: TrustedRouter-source
           path: /tmp/TrustedRouter.zip
 
+  # Swift 6.0.3, for programs that are built with an older Xcode than the job above uses.
+  macos-swift-6-0:
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build library
+        run: swift build
+      - name: Test
+        run: swift test
+
   linux:
     runs-on: ubuntu-latest
     container: swift:6.2-noble

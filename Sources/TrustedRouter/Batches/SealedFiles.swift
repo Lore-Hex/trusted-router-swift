@@ -208,8 +208,8 @@ struct SealedFiles: Sendable {
     /// Held while a job file is read again and replaced.
     private static let updating = NSLock()
 
-    static func systemError() -> POSIXError {
-        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    static func systemError(_ code: Int32 = errno) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
 
     private static func temporaryName(_ file: String) -> String {
@@ -346,9 +346,10 @@ struct SealedFiles: Sendable {
             close(folder)
             return nil
         }
-        let error = Self.systemError()
+        // The system's own number: an SDK's list of the codes can lack one of these.
+        let code = errno
         if folder >= 0 { close(folder) }
-        return Self.noFolderSync.contains(error.code.rawValue) ? nil : error
+        return Self.noFolderSync.contains(code) ? nil : Self.systemError(code)
     }
 
     /// Write a job file that must not exist yet. Its folder is not synced yet.

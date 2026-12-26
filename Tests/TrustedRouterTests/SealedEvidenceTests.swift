@@ -64,8 +64,8 @@ final class SealedEvidenceTests: XCTestCase {
         var latin = answer
         latin.insert(0xFF, at: text.utf8.distance(
             from: text.utf8.startIndex, to: text.range(of: #""att":""#)!.upperBound.samePosition(in: text.utf8)!))
-        for (name, reason, raw) in [
-            ("over 1 MiB", "invalid_envelope", answer + [UInt8](repeating: 32, count: 1024 * 1024)),
+        let cases: [(String, String, [UInt8])] = [
+            ("over 1 MiB", "invalid_envelope", answer + [UInt8](repeating: 32, count: 1_048_576)),
             ("no JSON", "invalid_envelope", Array("no".utf8)),
             ("nothing", "invalid_envelope", []),
             ("a list", "invalid_envelope", Array("[]".utf8)),
@@ -78,9 +78,8 @@ final class SealedEvidenceTests: XCTestCase {
             ("an attestation that is no text", "invalid_envelope", edited { $0["att"] = 1 }),
             ("a document that is not base64", "invalid_envelope", edited { $0["document"] = "*" }),
             ("a document in another spelling", "invalid_envelope", edited { $0["document"] = "YR==" })
-        ] {
-            refused(1, reason, name) { try SealingKeyEnvelope(parsing: raw) }
-        }
+        ]
+        for (name, reason, raw) in cases { refused(1, reason, name) { try SealingKeyEnvelope(parsing: raw) } }
         XCTAssertNoThrow(try SealingKeyEnvelope(parsing: edited { _ in }))
     }
 
@@ -318,7 +317,7 @@ final class SealedEvidenceTests: XCTestCase {
             ("no genesis list time", epoch { $0["genesis_list_issued_at"] = nil }),
             ("another kind of signing key", epoch { $0["result_signing_key"]!["alg"] = "ES256" }),
             ("a short signing key", epoch { $0["result_signing_key"]!["public_key"] = "AAAA" })
-        ] {
+        ] as [(String, [UInt8])] {
             refused(3, "invalid_document", name) { try SealingDocument(parsing: raw) }
         }
     }
@@ -336,18 +335,18 @@ final class SealedEvidenceTests: XCTestCase {
 
     func testAListOfAnotherFormIsRefusedAtStepFour() throws {
         let many = (0..<65).map { digest(of: "\($0)") }.sorted().map { MadeJSON.text($0) }
+        let latest = now - 3600 + 15 * 86_400
         let cases: [(String, [UInt8])] = [
-            ("over 16 KiB", list + [UInt8](repeating: 32, count: 16 * 1024)),
+            ("over 16 KiB", list + [UInt8](repeating: 32, count: 16_384)),
             ("no JSON", Array("no".utf8)),
             ("with another member", holder.list { $0["note"] = 1 }),
             ("without a member", holder.list { $0["plane"] = nil }),
             ("of another schema", holder.list { $0["schema"] = "tr.custody-accepted/2" }),
             ("of another plane", holder.list { $0["plane"] = "aws" }),
-            ("with a time as text", holder.list { [now] in $0["issued_at"] = .text("\(now - 3600)") }),
+            ("with a time as text", holder.list { $0["issued_at"] = .text("\(latest)") }),
+            ("with an end as text", holder.list { $0["expires_at"] = .text("\(latest)") }),
             ("that ends when it starts", holder.list { $0["expires_at"] = $0["issued_at"] }),
-            ("that lasts over 15 days", holder.list { [now] in
-                $0["expires_at"] = .number(now - 3600 + 15 * 86_400 + 1)
-            }),
+            ("that lasts over 15 days", holder.list { $0["expires_at"] = .number(latest + 1) }),
             ("without digests", holder.list { $0["image_digests"] = [] }),
             ("with 65 digests", holder.list { $0["image_digests"] = .list(many) }),
             ("with something that is no digest", holder.list { $0["image_digests"] = ["x"] }),
@@ -355,8 +354,8 @@ final class SealedEvidenceTests: XCTestCase {
             ("with a digest twice", holder.list { $0["image_digests"] = [.text(unitImage), .text(unitImage)] })
         ]
         for (name, raw) in cases { refused(4, "invalid_custody_list", name) { try CustodyList(parsing: raw) } }
-        let longest = try CustodyList(parsing: holder.list { [now] in
-            $0["expires_at"] = .number(now - 3600 + 15 * 86_400)
+        let longest = try CustodyList(parsing: holder.list {
+            $0["expires_at"] = .number(latest)
             $0["image_digests"] = .list(Array(many.dropLast()))
         })
         XCTAssertEqual(longest.imageDigests.count, 64)

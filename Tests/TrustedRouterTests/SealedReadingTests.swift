@@ -458,6 +458,12 @@ final class SealedReadingTests: XCTestCase {
         }
     }
 
+    /// Swift 6.0 ends the process at the first answer when this is a structure. Newer compilers do not show it.
+    func testAFinishedJobIsHandedOnAsAnObject() {
+        let type: Any.Type = SealedFinishedJob.self
+        XCTAssertTrue(type is AnyClass)
+    }
+
     func testAnAnswerThatDoesNotOpenEndsTheSequenceAtThatAnswer() async throws {
         let world = try SealedWorld(self)
         let (job, batch) = try await world.given()

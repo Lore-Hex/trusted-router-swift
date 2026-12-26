@@ -34,11 +34,22 @@ final class SealedHistory: @unchecked Sendable {
 }
 
 /// A finished job whose summary and whole set of answers have passed checks 1 to 3.
-struct SealedFinishedJob: Sendable, ContentNotShown {
+///
+/// A class because of a fault of Swift 6.0: when one case of an enum holds an
+/// async closure that returns a large structure and another case holds such a
+/// structure, as `SealedBatchResults.AsyncIterator.Stage` would, the closure
+/// does not return to its caller and the process ends.
+final class SealedFinishedJob: Sendable, ContentNotShown {
     let view: SealedBatchView
     /// In the order of the requests.
     let answers: [SealedReturnedAnswer]
     let open: SealedOpen
+
+    init(view: SealedBatchView, answers: [SealedReturnedAnswer], open: @escaping SealedOpen) {
+        self.view = view
+        self.answers = answers
+        self.open = open
+    }
 
     /// Check 4 of one answer, and what it says.
     func result(at position: Int) async throws -> SealedBatchResult {
