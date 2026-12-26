@@ -126,10 +126,17 @@ struct SealedPlace: Sendable, Equatable {
         return (String(Substring(path.utf8[..<start])), String(Substring(path.utf8[start...])))
     }
 
+    /// Whether a path begins at the root, by its first byte for the same reason.
+    static func isWhole(_ path: String) -> Bool {
+        path.utf8.first == UInt8(ascii: "/")
+    }
+
     /// The body file's name beside the job file: `x.sealed.json` gives `x.sealed.body`.
     static func bodyName(_ jobFile: String) -> String {
         let name = split(jobFile).name
-        return (name.hasSuffix(".json") ? String(name.dropLast(5)) : name) + ".body"
+        let ending = ".json".utf8
+        let hasEnding = name.utf8.suffix(ending.count).elementsEqual(ending)
+        return (hasEnding ? String(Substring(name.utf8.dropLast(ending.count))) : name) + ".body"
     }
 
     static func lastName(_ path: String) -> String {
@@ -151,7 +158,7 @@ struct SealedPlace: Sendable, Equatable {
         guard !name.isEmpty, name != ".", name != ".." else {
             throw unfit("is empty or ends with a slash, `.` or `..`, so it names a folder")
         }
-        guard given.utf8.first != UInt8(ascii: "/") else { return given }
+        guard !isWhole(given) else { return given }
         let current = folder()
         guard !current.isEmpty else { throw unfit("is relative, and the folder of this process is gone") }
         return current + "/" + given

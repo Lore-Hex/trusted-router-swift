@@ -53,9 +53,11 @@ struct CustodyBundle: Sendable {
               }) ?? true else {
             throw step.refuse("expected a SHA-256 message signature")
         }
-        // Timestamps of a timestamp authority would have to be verified, and a custody list has none.
+        // Timestamps of a timestamp authority would have to be verified, and a
+        // custody list has none: their list is absent, null or empty.
         guard Self.isGiven(material["timestampVerificationData"]).map({
-            Self.has($0, only: ["rfc3161Timestamps"]) && $0["rfc3161Timestamps"]?.list?.isEmpty ?? true
+            Self.has($0, only: ["rfc3161Timestamps"])
+                && Self.isGiven($0["rfc3161Timestamps"]).map { $0.list?.isEmpty == true } ?? true
         }) ?? true else {
             throw step.refuse("expected no timestamp of a timestamp authority")
         }

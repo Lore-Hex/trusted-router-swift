@@ -51,12 +51,19 @@ final class SealedFinishedJob: Sendable, ContentNotShown {
         self.open = open
     }
 
-    /// Check 4 of one answer, and what it says.
+    /// Check 4 of one answer, and what it says. A cancelled iteration opens
+    /// nothing more, and ends as one whatever came of the answer that it was at.
     func result(at position: Int) async throws -> SealedBatchResult {
         let answer = answers[position]
-        let plaintext = try await SealedResults.open(answer, view, open)
-        // A cancelled iteration gives nothing more.
         try Task.checkCancellation()
+        let opened: Result<[UInt8], Error>
+        do {
+            opened = .success(try await SealedResults.open(answer, view, open))
+        } catch {
+            opened = .failure(error)
+        }
+        try Task.checkCancellation()
+        let plaintext = try opened.get()
         let item = SealedJSON.isUTF8(plaintext)
             ? SealedJSON.read(plaintext, maxValues: SealedJSON.maxOpenedValues)?.value : nil
         let member = { (name: String) in item?[name].flatMap { $0.isNull ? nil : $0.publicValue } }
@@ -91,7 +98,7 @@ extension SealedCall {
 
     static func proof(in received: SealedReceived, _ view: SealedBatchView) throws -> SealedProof? {
         guard case .answer(let answer) = received, answer.status == 200,
-              let document = try unlessRefused({ try SealedAnswers.read(answer.body, limit: nil, "read answer") })
+              let document = try unlessRefused({ try SealedAnswers.read(answer.body, "read answer") })
         else { return nil }
         return try proof(in: document, view)
     }
@@ -152,7 +159,7 @@ extension SealedCall {
             var (hint, status): (Double?, Int?) = (nil, nil)
             if case .answer(let answer) = received {
                 if answer.status == 200 {
-                    return (try SealedAnswers.read(answer.body, limit: nil, "read answer"), answer.retryAfter)
+                    return (try SealedAnswers.read(answer.body, "read answer"), answer.retryAfter)
                 }
                 guard [429, 502, 503, 504].contains(answer.status) else { throw try Self.ended(answer, job) }
                 (hint, status) = (answer.retryAfter, answer.status)
@@ -249,7 +256,7 @@ extension SealedCall {
         let proof = try Self.proof(in: try await read(view), view)
         // Beside this job, or from the process's own folder. The system resolves both.
         let given = replaces.jobFile.string
-        let spelled = given.hasPrefix("/") ? [given] : [SealedPlace.split(place.file).folder + given, given]
+        let spelled = SealedPlace.isWhole(given) ? [given] : [SealedPlace.split(place.file).folder + given, given]
         let isFound = spelled.contains { path in
             guard let old = try? SealedPlace(path, whole: try SealedPlace.whole(path)),
                   let job = try? files.readJobFile(old, expected: replaces.batchId) else { return false }
@@ -319,7 +326,7 @@ extension SealedCall {
     static func verify(
         _ saved: [UInt8], _ place: SealedPlace, _ batchId: String, _ files: SealedFiles
     ) throws -> SealedBatchSummary {
-        let read = try SealedAnswers.finished(try SealedAnswers.read(saved, limit: nil, "saved answer"))
+        let read = try SealedAnswers.finished(try SealedAnswers.read(saved, "saved answer"))
         let view = try files.readJobFile(place, expected: batchId).view()
         return try SealedResults.check(summary: read.summary, answers: read.answers, view).summary
     }

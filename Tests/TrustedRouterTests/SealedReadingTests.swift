@@ -509,9 +509,15 @@ final class SealedReadingTests: XCTestCase {
 
     func testACancellationBetweenTwoResultsEndsTheSequence() async throws {
         let asked = SealedCounter()
-        for key in [nil, try KeptElsewhere { asked.next(); return $0 }] {
+        let elsewhere = try KeptElsewhere { asked.next(); return $0 }
+        // Whether the second answer would open does not matter.
+        for (key, opens) in [(nil, true), (nil, false), (elsewhere, true), (elsewhere, false)] as [(KeptElsewhere?, Bool)] {
             let world = try SealedWorld(self)
-            let (job, _) = try await world.given(ended: true, resultKey: key)
+            let (job, batch) = try await world.given(resultKey: key)
+            let gateway = world.gateway
+            gateway.nextRead(try gateway.finished(batch, answers: (0..<3).map {
+                try gateway.answer(batch, $0, to: $0 == 1 && !opens ? SealedHolder().publicHalf : nil)
+            }))
             let over = Seen<Bool>()
             let task = Task {
                 var iterator = job.results().makeAsyncIterator()
@@ -530,7 +536,33 @@ final class SealedReadingTests: XCTestCase {
             XCTAssertEqual(over.all, [true, true])
         }
         // The key that is kept elsewhere was not asked for the second answer.
-        XCTAssertEqual(asked.count, 1)
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    func testACancelledIterationOpensNothingMoreAndEndsAsOne() async throws {
+        let world = try SealedWorld(self)
+        let (_, batch) = try await world.given()
+        let view = try world.stored().view()
+        let read = try SealedAnswers.read(Array(try world.gateway.finished(batch).utf8), "read answer")
+        let answers = try SealedAnswers.finished(read).answers
+        for (name, isBefore, count, opened) in [
+            ("before", true, 0, { [] }),
+            ("while an answer opened", false, 1, { [] }),
+            ("while an answer did not open", false, 1, { throw SealedFormatError("open") })
+        ] as [(String, Bool, Int, @Sendable () throws -> [UInt8])] {
+            let asked = SealedCounter()
+            let job = SealedFinishedJob(view: view, answers: answers) { _, _, _ in
+                asked.next()
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try opened()
+            }
+            let task = Task {
+                if isBefore { withUnsafeCurrentTask { $0?.cancel() } }
+                _ = try await job.result(at: 0)
+            }
+            await assertCancelled { try await task.value }
+            XCTAssertEqual(asked.count, count, name)
+        }
     }
 
     func testTheWorkOfACancelledCallIsToldToStop() async throws {
@@ -727,8 +759,20 @@ final class SealedReadingTests: XCTestCase {
         let isFound = { (job: SealedBatchJob) in try await job.refresh().replaced?.jobFileFound }
         let beside = try await isFound(job)
         XCTAssertEqual(beside, true)
-        // What has the name must be that very batch's file, and name its epoch.
         let held = try world.stored("second.sealed.json")
+        // A slash in front names the root, though it is one letter with the mark behind it.
+        let marked = "\u{301}/\(main)"
+        try FileManager.default.createDirectory(atPath: world.folder.file("\u{301}"), withIntermediateDirectories: true)
+        try world.folder.write(marked, try world.folder.bytes(main))
+        for (name, isThere) in [(marked, true), ("/" + marked, false)] {
+            var another = held
+            another.replaces?.jobFile = SealedText(name)
+            try world.folder.write("second.sealed.json", another.encoded())
+            let opened = try await world.batches().open(job.jobFile)
+            let found = try await isFound(opened)
+            XCTAssertEqual(found, isThere, name)
+        }
+        // What has the name must be that very batch's file, and name its epoch.
         for edit in [
             { $0.epochId = String(repeating: "0", count: 32) }, { $0.resultSigningKey = [UInt8](repeating: 9, count: 32) },
             { $0.jobFile = SealedText("second.sealed.json") }, { $0.jobFile = SealedText("a\0b") }

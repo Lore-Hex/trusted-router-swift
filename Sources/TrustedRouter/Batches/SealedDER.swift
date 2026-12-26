@@ -199,7 +199,9 @@ enum SealedDate {
     }
 
     /// Unix seconds of a time as Sigstore's files write it, `2026-12-26T09:30:00Z`.
-    /// A fraction of a second is passed over: no time that is compared has one.
+    /// A fraction of a second is passed over, as it is in a certificate log's
+    /// timestamp. So a period takes the whole second in which it begins and the
+    /// whole one in which it ends: less than a second more than is written.
     static func seconds(_ text: SealedText) -> Int64? {
         var digits = SealedDigits(text.bytes)
         guard let year = digits.next(4), digits.skip("-"), let month = digits.next(2), digits.skip("-"),

@@ -363,9 +363,11 @@ final class SealedRootUpdateTests: XCTestCase {
             ("both", { _ in }, nil),
             ("another length", { $0["length"] = 1 }, "a file has another length than the one named"),
             ("a length that is text", { $0["length"] = "1" }, "a file has another length than the one named"),
+            ("a length that is null", { $0["length"] = .some(.null) }, "a file has another length than the one named"),
             ("another hash", { $0["hashes"] = ["sha256": .text(hexText(sha([])))] },
              "a file has another hash than the one named"),
-            ("a hash of another kind", { $0["hashes"] = ["sha512": "00"] }, "a file has another hash than the one named")
+            ("a hash of another kind", { $0["hashes"] = ["sha512": "00"] }, "a file has another hash than the one named"),
+            ("no hash among the hashes", { $0["hashes"] = .object([]) }, "a file has another hash than the one named")
         ] as [(String, Edit, String?)] {
             made.files["timestamp.json"] = timestamp {
                 $0["meta"]!["snapshot.json"]!["length"] = named["length"]

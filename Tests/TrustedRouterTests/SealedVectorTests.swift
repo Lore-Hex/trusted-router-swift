@@ -414,7 +414,7 @@ final class SealedVectorTests: XCTestCase {
     }
 
     private func read(_ json: [UInt8]) throws -> (summary: [UInt8], answers: [SealedReturnedAnswer]) {
-        try SealedAnswers.finished(try SealedAnswers.read(json, limit: nil, "read answer"))
+        try SealedAnswers.finished(try SealedAnswers.read(json, "read answer"))
     }
 
     private func finishedJob(_ entry: Vector) async throws {
@@ -494,7 +494,7 @@ final class SealedVectorTests: XCTestCase {
     private func partialAnswers() throws -> (view: SealedBatchView, batch: Vector, answers: [SealedReturnedAnswer]) {
         let partial = Self.answers["partial_read"]
         let batch = try XCTUnwrap(Self.answers["cases"].entries.first { $0["name"].text == partial["case"].text })
-        let document = try SealedAnswers.read(partial["read_json"].utf8, limit: nil, "read answer")
+        let document = try SealedAnswers.read(partial["read_json"].utf8, "read answer")
         let answers = try XCTUnwrap(document["results"]?.list).map { try SealedAnswers.answer($0) }
         return (try SealedVectors.view(batch, signer: batch["signing_key"].text), batch, answers)
     }

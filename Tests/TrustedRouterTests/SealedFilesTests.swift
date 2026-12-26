@@ -28,6 +28,9 @@ final class SealedFilesTests: XCTestCase {
         XCTAssertEqual(SealedPlace.bodyName("/x/orders.sealed.json"), "orders.sealed.body")
         XCTAssertEqual(SealedPlace.bodyName("orders"), "orders.body")
         XCTAssertEqual(SealedPlace.bodyName("orders.json.json"), "orders.json.body")
+        // The ending by its bytes: this sign is one letter with the dot behind it.
+        XCTAssertEqual("\u{600}.".count, 1)
+        XCTAssertEqual(SealedPlace.bodyName("\u{600}.json"), "\u{600}.body")
         let folder = try SealedFolder(self)
         let place = try folder.place("orders.sealed.json")
         XCTAssertEqual(place.given, folder.file("orders.sealed.json"))

@@ -277,6 +277,23 @@ final class SealedFormatTests: XCTestCase {
         }
     }
 
+    /// Whether a member is missing is told before any value is looked at, wherever the two stand.
+    func testAMissingMemberIsToldBeforeAWrongValue() throws {
+        for schema in [SealedSchema.apiSeal, .signedRefusal, .sealedDetail, .returnedAnswer, .finalSummary] {
+            let names = schema.fields.filter { !$0.isOptional }.map(\.name)
+            // A list is the value of none of them.
+            let rebuilt = { (names: [String]) in
+                let text = "{" + names.map { "\"\($0)\":[]" }.joined(separator: ",") + "}"
+                return try schema.rebuild(try XCTUnwrap(SealedJSON.read(Array(text.utf8))).value, withRules: false)
+            }
+            XCTAssertGreaterThan(names.count, 2)
+            refuses("invalid_value", "", schema.what) { try rebuilt(names) }
+            for missing in names {
+                refuses("invalid_fields", "", "\(schema.what) without \(missing)") { try rebuilt(names.filter { $0 != missing }) }
+            }
+        }
+    }
+
     func testAnObjectThatIsWrittenAgainHasItsSizeAsWell() throws {
         let detail = try changed(
             Self.sample("sealed detail of a validation error"), member: "ciphertext",
@@ -308,13 +325,13 @@ final class SealedFormatTests: XCTestCase {
     func testAReadHasASummaryAndAListOfAnswers() throws {
         let read = { (sealed: String, final: String, results: String) in
             try SealedAnswers.finished(try SealedAnswers.read(
-                Array("{\"sealed\":\(sealed),\"final\":\(final),\"results\":\(results)}".utf8), limit: nil, "read"))
+                Array("{\"sealed\":\(sealed),\"final\":\(final),\"results\":\(results)}".utf8), "read"))
         }
         XCTAssertEqual(try read("true", summary, "[\(answer)]").answers.count, 1)
         refuses("read_answer", "", "no list") { try read("true", summary, "{}") }
         refuses("read_answer", "", "no summary") { try read("true", "[]", "[]") }
         refuses("not_sealed") { try read("1", summary, "[]") }
-        refuses("read_answer", "", "no object") { try SealedAnswers.summary(try SealedAnswers.read([0x31], limit: nil, "")) }
+        refuses("read_answer", "", "no object") { try SealedAnswers.summary(try SealedAnswers.read([0x31], "")) }
     }
 
     func testAnAnswerIsReadWithinItsSizeAndAsUTF8() {
@@ -324,6 +341,12 @@ final class SealedFormatTests: XCTestCase {
         refuses("not_utf8") { try read([0x22, 0xFF, 0x22]) }
         refuses("byte_order_mark") { try read([0xEF, 0xBB, 0xBF, 0x31]) }
         refuses("not_json") { try read(Array("[".utf8)) }
+        // The size comes first. An answer without a limit of its own has the library's, and
+        // since its size alone is looked at, this one needs no memory for its bytes.
+        refuses("too_large") { try read([0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) }
+        let size = SealedJSON.maxText + 1
+        let long = [UInt8](unsafeUninitializedCapacity: size) { _, count in count = size }
+        refuses("too_large", "read answer exceeds 536870912 bytes") { try SealedAnswers.read(long, "read answer") }
     }
 
     func testAnAnswerToARequestHasASizeLimitToo() throws {
@@ -436,7 +459,7 @@ final class SealedFormatTests: XCTestCase {
         let read = { (epoch: String) in
             try SealedReply.batchObject(managed.binding, try SealedAnswers.read(Array(
                 ("{\"id\":\"\(managed.batchId)\",\"sealed\":true,\"seal\":{\"epoch\":\"\(epoch)\","
-                    + "\"header_hash\":\"\(managed.headerHash)\",\"receipt\":\"\(receipt)\"}}").utf8), limit: nil, "reply"))
+                    + "\"header_hash\":\"\(managed.headerHash)\",\"receipt\":\"\(receipt)\"}}").utf8), "reply"))
         }
         XCTAssertEqual(try read(epoch), receipt)
         let other = String(repeating: "1", count: 32)

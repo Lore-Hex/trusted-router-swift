@@ -93,6 +93,15 @@ final class SealedCustodyTests: XCTestCase {
             ("with timestamp data that is text", whole {
                 $0["verificationMaterial"]!["timestampVerificationData"] = "x"
             }),
+            ("with timestamps that are text", whole {
+                $0["verificationMaterial"]!["timestampVerificationData"] = ["rfc3161Timestamps": "x"]
+            }),
+            ("with timestamps that are a number", whole {
+                $0["verificationMaterial"]!["timestampVerificationData"] = ["rfc3161Timestamps": 1]
+            }),
+            ("with timestamps that are an object", whole {
+                $0["verificationMaterial"]!["timestampVerificationData"] = ["rfc3161Timestamps": .object([])]
+            }),
             ("without log entries", whole { $0["verificationMaterial"]!["tlogEntries"] = nil }),
             ("with two log entries", whole {
                 $0["verificationMaterial"]!["tlogEntries"] = .list(Array(
@@ -123,6 +132,7 @@ final class SealedCustodyTests: XCTestCase {
             entry { [now] in $0["integratedTime"] = .number(now) },
             whole { $0["verificationMaterial"]!["timestampVerificationData"] = .object([]) },
             whole { $0["verificationMaterial"]!["timestampVerificationData"] = ["rfc3161Timestamps": []] },
+            whole { $0["verificationMaterial"]!["timestampVerificationData"] = ["rfc3161Timestamps": .null] },
             whole { $0["verificationMaterial"]!["timestampVerificationData"] = .some(.null) }
         ] {
             let pair = pair(list, edit)
