@@ -127,9 +127,11 @@ final class BatchRequestTests: XCTestCase {
 
     func testARequestIsWrittenNoFurtherThanABatchCanBe() throws {
         // Each list holds the one before twice: written out, this would never end. So another thread writes it.
+        // The text in the innermost list is long enough that some thousand of them reach the limit.
         let refused = expectation(description: "given up")
+        let text = String(repeating: "x", count: 4096)
         Thread.detachNewThread {
-            let grown = (0..<200).reduce("x" as Any) { inner, _ in [inner, inner] }
+            let grown = (0..<200).reduce(text as Any) { inner, _ in [inner, inner] }
             if case .refused(.tooLong) = BatchRequest(customId: "a", body: ["v": grown]).item { refused.fulfill() }
         }
         wait(for: [refused], timeout: 30)
