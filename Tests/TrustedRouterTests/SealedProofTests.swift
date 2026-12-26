@@ -291,17 +291,31 @@ final class SealedProofTests: XCTestCase {
                 SealedProofTests.member("certificateAuthorities", of: Self.other).items + second)
         }
         XCTAssertNil(try broken(authority.pair(list), by: both))
-        // The intermediate alone is no authority that is trusted by itself.
-        XCTAssertThrowsError(try authority.parsedRoot { root in
-            let first = root["certificateAuthorities"]![0]["certChain"]!["certificates"]![0]
-            root["certificateAuthorities"]![0]["certChain"]!["certificates"] = [first]
-        })
-        // Certificates that do not lead to the last one.
-        let gap = try authority.parsedRoot { root in
-            let last = root["certificateAuthorities"]![0]["certChain"]!["certificates"]![1]
-            root["certificateAuthorities"]![0]["certChain"]!["certificates"] = [last]
+    }
+
+    /// The last certificate that the file lists is what it trusts, whether or not that one signed itself.
+    func testAChainEndsAtTheLastCertificateThatTheFileLists() throws {
+        let chain = { (authority: SealedAuthority, places: [Int]) in
+            try authority.parsedRoot { root in
+                let listed = root["certificateAuthorities"]![0]["certChain"]!["certificates"]!
+                root["certificateAuthorities"]![0]["certChain"]!["certificates"] = .list(places.map { listed[$0] })
+            }
         }
-        XCTAssertEqual(try broken(authority.pair(list), by: gap), Self.authorities)
+        XCTAssertNil(try broken(authority.pair(list), by: chain(authority, [0, 1])))
+        // An intermediate can be the anchor.
+        XCTAssertNil(try broken(authority.pair(list), by: chain(authority, [0])))
+        // The root first and the intermediate last: the path ends at the root, which is not the last one.
+        XCTAssertEqual(try broken(authority.pair(list), by: chain(authority, [1, 0])), Self.authorities)
+        // Certificates that do not lead to the last one.
+        XCTAssertEqual(try broken(authority.pair(list), by: chain(authority, [1])), Self.authorities)
+        // An anchor has to be valid at the log time and to be allowed to sign, like the others.
+        for (rule, edit) in [
+            (Self.time, { $0.notAfter = MadeDER.time(unitNow - 1) }),
+            (Self.above, { $0[CertificateParts.basicConstraints] = MadeDER.sequence() })
+        ] as [(String, (inout CertificateParts) -> Void)] {
+            let made = SealedAuthority(middle: edit)
+            XCTAssertEqual(try broken(made.pair(list), by: chain(made, [0])), rule)
+        }
     }
 
     private static func member(_ name: String, of authority: SealedAuthority) -> MadeJSON {

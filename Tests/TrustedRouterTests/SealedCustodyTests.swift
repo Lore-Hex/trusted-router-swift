@@ -250,6 +250,7 @@ final class SealedCustodyTests: XCTestCase {
                 $0["logId"]!["keyId"] = .text(base64(sha(info)))
             }),
             ("a log under another key's id", log { $0["logId"]!["keyId"] = .text(base64(sha(stranger.info))) }),
+            ("a log with an id that says nothing", log { $0["logId"] = [:] }),
             ("a log without a time", log { $0["publicKey"]!["validFor"] = nil }),
             ("a log with an end that is no time", log { $0["publicKey"]!["validFor"]!["end"] = "tomorrow" }),
             ("an authority without certificates", { $0["certificateAuthorities"]![0]["certChain"]!["certificates"] = [] }),
@@ -273,6 +274,32 @@ final class SealedCustodyTests: XCTestCase {
             root["note"] = 1
         }
         XCTAssertEqual(root.logs.count, 1)
+    }
+
+    /// The names of the file's three forms, and what the newest of them adds.
+    func testATrustRootIsReadInEachOfItsThreeForms() throws {
+        let named = "application/vnd.dev.sigstore.trustedroot"
+        for media in [".v0.2+json", ".v0.1+json", "+json;version=0.1"] {
+            let root = try authority.parsedRoot { $0["mediaType"] = .text(named + media) }
+            XCTAssertNoThrow(try check(CustodyVerifier(root, isShipped: false), [pair(list), nil]), media)
+        }
+        for media in ["", ".v0.3+json", ".v0.2+json ", ".v0.2+JSON", "+json", "+json;version=0.2", "+json; version=0.1"] {
+            XCTAssertThrowsError(try authority.parsedRoot { $0["mediaType"] = .text(named + media) }, media)
+        }
+        XCTAssertThrowsError(try authority.parsedRoot { $0["mediaType"] = nil })
+        // A log's id is the hash of its key, with or without a word about it.
+        for id in [nil, .null] as [MadeJSON?] {
+            let root = try authority.parsedRoot { root in
+                root["mediaType"] = .text(named + ".v0.2+json")
+                for kind in ["tlogs", "ctlogs"] {
+                    root[kind]![0]["logId"] = id
+                    root[kind]![0]["checkpointKeyId"] = ["keyId": "AAAAAA=="]
+                    root[kind]![0]["operator"] = "unit.test"
+                }
+                root["certificateAuthorities"]![0]["operator"] = "unit.test"
+            }
+            XCTAssertNoThrow(try check(CustodyVerifier(root, isShipped: false), [pair(list), nil]))
+        }
     }
 
     func testTimesAreReadAsTheyAreWritten() {

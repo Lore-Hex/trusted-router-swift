@@ -15,7 +15,8 @@ struct SealedTrustRoot: Sendable {
         }
     }
 
-    /// The certificates of one authority, of which the last is trusted by itself.
+    /// The certificates of one authority. The last one is its trust anchor, a
+    /// root or an intermediate: the file says that it is trusted.
     struct Authority: Sendable {
         let chain: [SealedCertificate]
         let period: Period
@@ -33,7 +34,14 @@ struct SealedTrustRoot: Sendable {
     let certificateLogs: [Log]
 
     static let maxBytes = 512 * 1024
-    private static let media = "application/vnd.dev.sigstore.trustedroot+json;version=0.1"
+    /// The names that the definition of this file gives it: today's, the one
+    /// before, and the oldest, which the published file still has. The newest
+    /// adds names of operators and another spelling of a log's id, and nothing
+    /// here needs them.
+    private static let media = [
+        "application/vnd.dev.sigstore.trustedroot.v0.2+json", "application/vnd.dev.sigstore.trustedroot.v0.1+json",
+        "application/vnd.dev.sigstore.trustedroot+json;version=0.1"
+    ]
     /// No list of the file has more entries than this.
     private static let maxEntries = 64
 
@@ -42,7 +50,8 @@ struct SealedTrustRoot: Sendable {
     /// is passed over. At least one of each kind has to be there.
     init(parsing raw: [UInt8]) throws {
         guard raw.count <= Self.maxBytes, SealedJSON.isUTF8(raw), let document = SealedJSON.read(raw),
-              !document.repeatsAName, document.value["mediaType"]?.string?.isSame(as: Self.media) == true else {
+              !document.repeatsAName, let media = document.value["mediaType"]?.string,
+              Self.media.contains(where: media.isSame) else {
             throw SealedProofFailure.trustRoot
         }
         authorities = try Self.entries(document.value["certificateAuthorities"], Self.authority)
@@ -77,9 +86,9 @@ struct SealedTrustRoot: Sendable {
         guard let listed = value["certChain"]?["certificates"]?.list, (1...8).contains(listed.count) else {
             throw SealedProofFailure.trustRoot
         }
-        let chain = try listed.map { try SealedCertificate(parsing: try bytes($0["rawBytes"])) }
-        guard let anchor = chain.last, try anchor.isSigned(by: anchor) else { throw SealedProofFailure.trustRoot }
-        return Authority(chain: chain, period: try period(value["validFor"]))
+        return Authority(
+            chain: try listed.map { try SealedCertificate(parsing: try bytes($0["rawBytes"])) },
+            period: try period(value["validFor"]))
     }
 
     private static func log(_ value: SealedValue) throws -> Log {
@@ -91,14 +100,18 @@ struct SealedTrustRoot: Sendable {
         let info = try bytes(given?["rawBytes"])
         let key = try SealedCurveKey(try SealedDER.only(info[...], SealedDER.Tag.sequence))
         let id = try SealedCrypto.sha256(info)
-        guard key.curve == .p256, try bytes(value["logId"]?["keyId"]) == id else { throw SealedProofFailure.trustRoot }
+        guard key.curve == .p256 else { throw SealedProofFailure.trustRoot }
+        // The definition is about to drop the id, which is this key's hash. One that is given has to be it.
+        if let named = value["logId"], !named.isNull {
+            guard try bytes(named["keyId"]) == id else { throw SealedProofFailure.trustRoot }
+        }
         return Log(id: id, key: key, period: try period(given?["validFor"]))
     }
 
     // MARK: - The chain of a signer's certificate
 
-    /// The certificates from the signer's own up to one that is trusted by
-    /// itself, each signed by the next, every one of them valid at `time` and
+    /// The certificates from the signer's own up to an authority's trust
+    /// anchor, each signed by the next, every one of them valid at `time` and
     /// used for what it may be used for.
     func path(from signer: SealedCertificate, at time: Int64) throws -> [SealedCertificate] {
         var failure = SealedProofFailure("no authority of the Sigstore root signed its certificate")
