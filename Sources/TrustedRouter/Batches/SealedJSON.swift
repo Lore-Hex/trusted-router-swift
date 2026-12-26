@@ -116,14 +116,15 @@ struct SealedValue: Sendable, ContentNotShown {
     }
 
     /// A number that is spelled as an integer and is at most 2^53. One that is
-    /// too far below zero for an `Int64` comes as the least of them.
+    /// too far below zero for an `Int64` comes as the least of them, if binary64
+    /// has it: beyond that JavaScript has no whole number either.
     var spelledInteger: Int64? {
         guard case .number(let place) = node else { return nil }
         let spelled = text[place.range]
         let isNegative = spelled.first == UInt8(ascii: "-")
         guard spelled.dropFirst(isNegative ? 1 : 0).allSatisfy({ 0x30...0x39 ~= $0 }) else { return nil }
         guard spelled.count <= 32, let value = Int64(SealedBytes.string(spelled)) else {
-            return isNegative ? .min : nil
+            return isNegative && number?.isFinite == true ? .min : nil
         }
         return value <= SealedLimits.maxInteger ? value : nil
     }

@@ -605,6 +605,11 @@ final class SealedEvidenceTests: XCTestCase {
         XCTAssertEqual(SealingWorkload.audience, policy["audience"].text)
         XCTAssertEqual(SealingWorkload.projectNumber, policy["project_number"].text)
         XCTAssertEqual(SealingWorkload.serviceAccount, policy["service_account"].text)
+        let models = policy["hwmodels"].entries.map(\.text)
+        XCTAssertEqual(SealingWorkload.hardware, models)
+        for model in models {
+            XCTAssertNoThrow(try verified(holder.att(document, { $0["hwmodel"] = .text(model) })), model)
+        }
         let checked = try AuthenticatedSealingDocument(
             answer: file["valid"]["answer_json"].utf8, keySet: SealedJSON.read(file["jwks_json"].utf8)!.value,
             now: Int64(file["now"].number))

@@ -10,6 +10,8 @@ import XCTest
 struct Vector {
     let raw: Any
     let path: String
+    /// Where the runner of a case writes down which of the cases inside of it had their turn.
+    var ledger: VectorLedger?
 
     subscript(_ name: String) -> Vector {
         guard let value = (raw as? [String: Any])?[name] else { fatalError("no \(name) in \(path)") }
@@ -41,6 +43,22 @@ struct Vector {
     var utf8: [UInt8] { Array(text.utf8) }
     var base64: [UInt8] { Array(Data(base64Encoded: text)!) }
     var hex: [UInt8] { unhex(text) }
+}
+
+/// The cases inside of one case that were run, by the dotted path of their set there.
+final class VectorLedger {
+    fileprivate(set) var taken: [String: [String]] = [:]
+}
+
+extension Vector {
+    /// The cases of a set that stands inside of this case. Each is written down when its turn comes.
+    func inside(_ path: String) -> some Sequence<Vector> {
+        let cases = path.components(separatedBy: ".").reduce(self) { $0[$1] }.entries
+        return zip(SealedVectors.ids(cases), cases).lazy.map { id, entry in
+            ledger?.taken[path, default: []].append(id)
+            return entry
+        }
+    }
 }
 
 func unhex(_ text: String) -> [UInt8] {
@@ -123,13 +141,27 @@ enum SealedVectors {
 
     // MARK: - Sets of cases
 
-    /// Every case of a file by the dotted path of its set, which is a list of objects or an object of objects. This
-    /// walks through what Foundation's parser gave, and shares nothing with what hands the cases to their runner.
+    /// Every case of a file by the dotted path of its set, which is a list of objects or an object of objects. For a
+    /// set inside of a case the path goes on after the case's id. This walks through what Foundation's parser gave,
+    /// and shares nothing with what hands the cases to their runner.
     static func inventory(_ file: String) throws -> [String: [String]] {
         var found: [String: [String]] = [:]
-        var rest: [(path: [String], value: Any)] = [
-            ([], try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent(file))))
+        var rest: [(place: String, value: Any)] = [
+            ("", try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent(file))))
         ]
+        while let (place, value) = rest.popLast() {
+            for (path, cases) in sets(in: value) {
+                found[place + path] = cases.map(\.id)
+                for (id, entry) in cases { rest.append(("\(place)\(path) \(id) ", entry)) }
+            }
+        }
+        return found
+    }
+
+    /// The sets of a value that are in no other one, by their dotted paths.
+    private static func sets(in whole: Any) -> [String: [(id: String, value: Any)]] {
+        var found: [String: [(id: String, value: Any)]] = [:]
+        var rest: [(path: [String], value: Any)] = [([], whole)]
         while let (path, value) = rest.popLast() {
             var held: [(name: String, value: Any)] = []
             if let list = value as? [Any] {
@@ -137,11 +169,11 @@ enum SealedVectors {
             } else if let object = value as? [String: Any] {
                 for (name, member) in object.sorted(by: { $0.key < $1.key }) { held.append((name, member)) }
             }
-            var cases: [String] = []
+            var cases: [(id: String, value: Any)] = []
             for (place, (name, value)) in held.enumerated() {
                 guard let entry = value as? [String: Any] else { break }
                 let given = entry["name"] ?? entry["variant"] ?? entry["object"]
-                cases.append("\(place) \(given as? String ?? name)")
+                cases.append(("\(place) \(given as? String ?? name)", value))
             }
             if !path.isEmpty, !held.isEmpty, cases.count == held.count {
                 found[path.joined(separator: ".")] = cases
@@ -182,27 +214,38 @@ func runsWhole(_ run: @escaping (Vector) async throws -> Void) -> VectorRunner {
 }
 
 /// Runs every case of every set of one file. Each case is written down where it
-/// is run, and what was written down is compared with what another walk through
-/// the file finds. So no set and no case can be passed over. `leftOut` names,
-/// with the reason, each case of which something is left out.
+/// is run, those inside of another case too, and what was written down is
+/// compared with what another walk through the file finds. So no set and no case
+/// can be passed over. `leftOut` names, with the reason, each case of which
+/// something is left out, and `inside` the sets that are left out whole there.
 func runVectors(
     _ file: String, sets runners: [String: VectorRunner], leftOut: [String: [String: String]] = [:],
-    line: UInt = #line
+    inside: [String] = [], line: UInt = #line
 ) async throws {
     var taken: [String: [String]] = [:]
     var parted: [String: [String: String]] = [:]
     for (path, run) in runners.sorted(by: { $0.key < $1.key }) {
         let cases = SealedVectors.cases(file, path)
-        for (id, entry) in zip(SealedVectors.ids(cases), cases) {
+        for (id, given) in zip(SealedVectors.ids(cases), cases) {
+            var entry = given
+            let ledger = VectorLedger()
+            entry.ledger = ledger
             do {
                 taken[path, default: []].append(id)
                 if let reason = try await run(entry) { parted[path, default: [:]][id] = reason }
             } catch {
                 XCTFail("\(file) \(path) \(id): \(error)", line: line)
             }
+            for (set, ids) in ledger.taken { taken["\(path) \(id) \(set)"] = ids }
         }
     }
-    XCTAssertEqual(taken, try SealedVectors.inventory(file), "the cases of \(file)", line: line)
+    var held = try SealedVectors.inventory(file)
+    for (path, cases) in leftOut {
+        for id in cases.keys { for set in inside { held["\(path) \(id) \(set)"] = nil } }
+    }
+    for set in Set(taken.keys).union(held.keys).sorted() {
+        XCTAssertEqual(taken[set] ?? [], held[set] ?? [], "the cases of \(file) \(set)", line: line)
+    }
     XCTAssertEqual(parted, leftOut, "what is left out of \(file)", line: line)
 }
 

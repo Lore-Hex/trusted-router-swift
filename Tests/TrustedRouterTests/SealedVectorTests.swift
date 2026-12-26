@@ -36,11 +36,11 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(named.count, 5)
         for name in named { XCTAssertNotNil(NSClassFromString("TrustedRouterTests.\(name)"), name) }
         for file in runners.keys.sorted() { try await run(file) }
-        // So many sets and cases there are, by a count that nothing here made.
+        // So many sets and cases there are, with those inside of a case, by a count that nothing here made.
         let run = Array(runners.keys) + ["gateway/pool-job.json", "job-file.json", "sealing-document.json", "tool.json"]
         let held = try run.map(SealedVectors.inventory)
-        XCTAssertEqual(held.map(\.count).reduce(0, +), 21)
-        XCTAssertEqual(held.flatMap(\.values).map(\.count).reduce(0, +), 324)
+        XCTAssertEqual(held.map(\.count).reduce(0, +), 21 + 92)
+        XCTAssertEqual(held.flatMap(\.values).map(\.count).reduce(0, +), 324 + 581)
     }
 
     func testEpochs() async throws { try await run("epochs.json") }
@@ -51,7 +51,9 @@ final class SealedVectorTests: XCTestCase {
     func testSpelling() async throws { try await run("spelling.json") }
 
     private func run(_ file: String) async throws {
-        try await runVectors(file, sets: try XCTUnwrap(runners[file]), leftOut: Self.leftOut[file] ?? [:])
+        try await runVectors(
+            file, sets: try XCTUnwrap(runners[file]), leftOut: Self.leftOut[file] ?? [:],
+            inside: Self.leftOutInside[file] ?? [])
     }
 
     private var runners: [String: [String: VectorRunner]] {
@@ -113,6 +115,9 @@ final class SealedVectorTests: XCTestCase {
         ]
     }()
 
+    /// What those cases have inside and is not run at all: nothing opens there, or only the gateway reads it.
+    private static let leftOutInside = ["sealing.json": ["bodies_that_must_not_open"], "spelling.json": ["invalid"]]
+
     // MARK: - Epochs, headers and ids
 
     private func epoch(_ epoch: Vector) throws -> String? {
@@ -125,8 +130,7 @@ final class SealedVectorTests: XCTestCase {
         ])
         XCTAssertEqual(hexText(encoded), epoch["record_canonical_hex"].text)
         XCTAssertEqual(epoch["suites"].names, [SealedVectors.x25519, SealedVectors.xwing])
-        for name in epoch["suites"].names {
-            let key = epoch["suites"][name]
+        for (name, key) in zip(epoch["suites"].names, epoch.inside("suites")) {
             let suite = try SealedSuite.named(name)
             XCTAssertEqual(try SealedMessages.keyId(suite, key["public_b64"].base64), key["id"].text)
             if suite == .xwing {
@@ -190,7 +194,7 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(try SealedCrypto.sha256(info), entry["header_hash_hex"].hex)
         XCTAssertEqual(try SealedMessages.batchId(header: info, enc: entry["enc_b64"].base64), entry["batch_id"].text)
         let body = try SealedCreateBody(parsing: raw)
-        let requests = entry["requests"].entries
+        let requests = Array(entry.inside("requests"))
         XCTAssertEqual(body.requests, requests.map { $0["ciphertext_b64"].base64 })
         XCTAssertEqual(body.seal, try SealBlock(parsing: entry["seal_block_json"].utf8))
         XCTAssertEqual(body.seal.enc, entry["enc_b64"].base64)
@@ -221,9 +225,7 @@ final class SealedVectorTests: XCTestCase {
             try SealedVectors.open(create: raw, owner: owner, privateHalf: recipient["private_hex"].hex)
         }
         XCTAssertEqual(try opened(raw, entry["owner"].text), requests.map { $0["plaintext"].utf8 })
-        let others = entry["bodies_that_must_not_open"].entries
-        XCTAssertEqual(others.count, 12)
-        for other in others {
+        for other in entry.inside("bodies_that_must_not_open") {
             let found = try opened(other["body_json"].utf8, other["owner"].text)
             XCTAssertFalse(other["expect"]["opens"].flag)
             XCTAssertEqual(
@@ -274,7 +276,7 @@ final class SealedVectorTests: XCTestCase {
             binding.signingKey = SealedVectors.signingKey(other["signing_key"].text)
             return binding
         }
-        for other in entry["receipts_that_must_not_verify"].entries {
+        for other in entry.inside("receipts_that_must_not_verify") {
             refused("receipt_signature", other["variant"].text) {
                 try SealedReply.storedReceipt(checked(other), other["receipt_b64"].text)
             }
@@ -284,7 +286,7 @@ final class SealedVectorTests: XCTestCase {
         for name in ["handed_on_json", "handed_on_out_of_order_json"] {
             XCTAssertEqual(try receiptIn(view, 200, entry["stored_receipt"][name].utf8), receipt)
         }
-        for refusal in entry["refusals"].entries {
+        for refusal in entry.inside("refusals") {
             let reason = refusal["reason"].text
             let encoded = refusal["job_file_refusal_b64"]
             XCTAssertEqual(
@@ -297,24 +299,24 @@ final class SealedVectorTests: XCTestCase {
                 XCTAssertEqual([found, stored], [reason, encoded.text])
             }
         }
-        for other in entry["handed_on_that_must_not_be_accepted"].entries {
+        for other in entry.inside("handed_on_that_must_not_be_accepted") {
             expect(other["expect"], other["variant"].text) {
                 _ = try SealedReply.read(view, status: 200, other["handed_on_json"].utf8)
             }
         }
-        for other in entry["answers_with_a_member_given_twice"].entries {
+        for other in entry.inside("answers_with_a_member_given_twice") {
             expect(other["expect"], other["variant"].text) {
                 _ = try SealedReply.read(view, status: other["answer"].text == "409" ? 409 : 200, other["json"].utf8)
             }
         }
-        for other in entry["refusal_signatures_that_must_not_verify"].entries {
+        for other in entry.inside("refusal_signatures_that_must_not_verify") {
             let raw = "{\"batch_id\":\"\(other["batch_id"].text)\",\"epoch\":\"\(SealedVectors.epochId)\","
                 + "\"reason\":\"\(other["reason"].text)\",\"sig\":\"\(other["sig_b64"].text)\"}"
             refused("refusal_signature", other["variant"].text) {
                 try SealedReply.refusalReason(checked(other), Array(raw.utf8))
             }
         }
-        for other in entry["refusals_that_must_not_be_accepted"].entries {
+        for other in entry.inside("refusals_that_must_not_be_accepted") {
             let signed = try SealedVectors.view(batch, signer: other["signing_key"].text)
             refused(other["expect"]["reason"].text, other["variant"].text) {
                 try SealedReply.refusalReason(signed.binding, other["json"].utf8)
@@ -365,7 +367,7 @@ final class SealedVectorTests: XCTestCase {
             XCTAssertEqual(shown, SealedAnswers.Detail(
                 index: detail["index"].number, rule: detail["rule"].text, message: detail["message"].text))
         }
-        for other in detail["details_that_must_not_be_shown"].entries {
+        for other in entry.inside("validation_detail.details_that_must_not_be_shown") {
             let (batch, reason) = (entry[other["checked_by"].text], other["expect"]["reason"].text)
             let read = { try SealedReply.detail(try SealedVectors.view(batch), other["detail_json"].utf8) }
             // Only a wrong plaintext is found by opening it. All else is refused before.
@@ -438,7 +440,7 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(
             try SealedMessages.summary(view.batchId, summary["json"].utf8), summary["signature_message_hex"].hex)
         XCTAssertEqual(try SealedMessages.unsigned(summary["json"].utf8), summary["unsigned_json"].utf8)
-        for answer in entry["answers"].entries {
+        for answer in entry.inside("answers") {
             let returned = try SealedAnswers.answer(
                 try XCTUnwrap(SealedJSON.read(answer["returned_json"].utf8)).value)
             let place = SealedMessages.Place(
@@ -449,12 +451,25 @@ final class SealedVectorTests: XCTestCase {
                 try SealedMessages.answer(place, enc: returned.enc, ciphertext: returned.ciphertext),
                 answer["signature_message_hex"].hex)
             guard isX25519 else { continue }
-            let hpke = answer["hpke"]
-            let schedule = try SealedHPKE.schedule(shared: hpke["shared_secret_hex"].hex, info: answer["info_hex"].hex)
-            XCTAssertEqual(schedule.key, hpke["key_hex"].hex)
-            XCTAssertEqual(schedule.baseNonce, hpke["base_nonce_hex"].hex)
-            XCTAssertEqual(schedule.exporter, hpke["exporter_secret_hex"].hex)
+            try expectSchedule(answer["hpke"], answer["info_hex"].hex)
         }
+        for (name, hpke) in zip(entry["extra_answers_hpke"].names, entry.inside("extra_answers_hpke")) {
+            let extra = try SealedAnswers.answer(
+                try XCTUnwrap(SealedJSON.read(entry["extra_answers"][name].utf8)).value)
+            XCTAssertEqual(extra.enc, hpke["enc_b64"].base64, name)
+            // The other batch's header is not here.
+            guard isX25519, name != "answer-1-of-another-batch" else { continue }
+            try expectSchedule(hpke, try SealedMessages.answerInfo(SealedMessages.Place(
+                batchId: view.batchId, headerHash: view.headerHash, index: Int(extra.index), count: view.count,
+                run: extra.run)))
+        }
+    }
+
+    private func expectSchedule(_ hpke: Vector, _ info: [UInt8]) throws {
+        let schedule = try SealedHPKE.schedule(shared: hpke["shared_secret_hex"].hex, info: info)
+        XCTAssertEqual(schedule.key, hpke["key_hex"].hex)
+        XCTAssertEqual(schedule.baseNonce, hpke["base_nonce_hex"].hex)
+        XCTAssertEqual(schedule.exporter, hpke["exporter_secret_hex"].hex)
     }
 
     private func read(_ json: [UInt8]) throws -> (summary: [UInt8], answers: [SealedReturnedAnswer]) {
@@ -469,9 +484,7 @@ final class SealedVectorTests: XCTestCase {
         for extra in ["extra_summaries", "extra_answers"] {
             for name in entry[extra].names { texts[name] = entry[extra][name].text }
         }
-        let cases = entry["client_checks"].entries
-        XCTAssertGreaterThan(cases.count, 15)
-        for check in cases {
+        for check in entry.inside("client_checks") {
             let name = "\(entry["name"].text) \(check["variant"].text)"
             let expected = check["expect"]
             let summary = try XCTUnwrap(texts[check["summary"].text])
@@ -508,7 +521,7 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(other.summary, whole.summary)
         XCTAssertEqual(other.answers, whole.answers)
         let view = try SealedVectors.view(entry, signer: entry["signing_key"].text)
-        for twice in entry["reads_with_a_member_given_twice"].entries {
+        for twice in entry.inside("reads_with_a_member_given_twice") {
             expect(twice["expect"], twice["variant"].text) {
                 let finished = try read(twice["json"].utf8)
                 _ = try SealedResults.check(summary: finished.summary, answers: finished.answers, view)
@@ -584,7 +597,7 @@ final class SealedVectorTests: XCTestCase {
         let valid = entry["valid_json"].utf8
         XCTAssertNoThrow(try schema.read(valid), name)
         XCTAssertEqual(try schema.rebuild(try XCTUnwrap(SealedJSON.read(valid)).value), valid, name)
-        for variant in entry["invalid"].entries {
+        for variant in entry.inside("invalid") {
             XCTAssertEqual(variant["expect"].text, "refused")
             let error = refused(nil, "\(name) \(variant["variant"].text)") {
                 try schema.read(variant["json_b64"].base64)

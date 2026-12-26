@@ -239,11 +239,14 @@ the library made, it holds the key's private seed in the clear: whoever has the
 file can read the answers, and without it nobody can. Keep it where your secrets
 live; the library never prints the seed and never puts it in an error. For a key
 that you pass in as `resultKey`, the job file keeps only its name and public half.
-Both files are made with mode 0600, for their owner. A call that is broken off can
-leave a temporary file beside them, whose name begins with a dot and ends with
-`.tmp`: it can hold what the job file holds, the seed too. The Python, JavaScript and
-Go clients use the same file, so a job with an X25519 result key, as every job made
-here has, can be handed from one client to another.
+Both files are made with mode 0600, for their owner. The Python, JavaScript and Go
+clients use the same file, so a job with an X25519 result key, as every job made here
+has, can be handed from one client to another.
+
+An interrupted write or a failed cleanup can leave temporary files in the job's
+folder, even if the job file never got its name. When you clear the seed, look for
+every file like `.orders-2026-12.sealed.json.<hex>.tmp`: each can hold all that the
+job file holds, the seed too.
 
 **In an app, choose the folder.** A relative path starts in the folder that the
 process is in when the call begins, and an iOS app's is one that it cannot write to.
@@ -330,7 +333,9 @@ whose create had gone out may exist all the same.
 Cancelling does not interrupt the recording of an acceptance that was verified. When
 that write fails, cancelled or not, the call ends with the system's error and the job
 file keeps its earlier state. Keep the files then, and once the folder can be written
-again, call `refresh()` or `create(jobFile:)`.
+again, call `refresh()` or `create(jobFile:)`. Once the acceptance is recorded, the
+stored body is removed if it can be. An error there can be a `POSIXError` too, and
+the same two calls go on from it.
 
 If a batch may exist,
 
@@ -441,9 +446,10 @@ if case .string(let id)? = batch["id"] {
 }
 ```
 
-The library sends an unsealed create once. If the call ends without a batch object (no
-answer, or one that cannot be read), the batch may have been made all the same, so do
-not simply send it again.
+The library sends an unsealed create once, and adds no idempotency key. If the call
+ends without the batch's `id`, the batch may have been made all the same, so do not
+simply send it again. That can be after no answer, after one that cannot be read, or
+after a successful one without a text, which gives an empty dictionary.
 
 ### Sealed Pool orders
 

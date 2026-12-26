@@ -8,14 +8,19 @@ final class SealedSourceTests: XCTestCase {
     private static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/TrustedRouter")
 
-    /// Every line of code with `word` in it, after the name of its file. Comments are left out.
-    private func lines(with word: String, in folder: String = "") throws -> [String] {
+    /// The source files of a folder and of those below it.
+    private func files(in folder: String) throws -> [URL] {
         let root = folder.isEmpty ? Self.sources : Self.sources.appendingPathComponent(folder)
         let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
             .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
             .sorted { $0.path < $1.path }
         XCTAssertGreaterThan(files.count, 20)
-        return try files.flatMap { file in
+        return files
+    }
+
+    /// Every line of code with `word` in it, after the name of its file. Comments are left out.
+    private func lines(with word: String, in folder: String = "") throws -> [String] {
+        try files(in: folder).flatMap { file in
             try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { $0.contains(word) && !$0.hasPrefix("//") }
@@ -180,9 +185,7 @@ final class SealedSourceTests: XCTestCase {
     /// inspects it. So every type of the batches hides what it holds, or stands in the list above with the reason why
     /// it need not. A new type fails here until somebody has looked at it.
     func testEveryTypeHidesWhatItHoldsOrHasNothingToHide() throws {
-        let folder = Self.sources.appendingPathComponent("Batches")
-        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-        let types = try files.filter { $0.pathExtension == "swift" }.flatMap(declaredTypes)
+        let types = try files(in: "Batches").flatMap(declaredTypes)
         XCTAssertGreaterThan(types.count, 150)
         XCTAssertEqual(Set(types.map(\.name)).count, types.count, "two types of one name")
         let show = types.filter { $0.hasValues && !$0.hides }.map(\.name).sorted()

@@ -20,6 +20,11 @@ import Foundation
 /// answers, and without it nobody can. Both files of a job are made with mode
 /// 0600. Let one program at a time work on a job file: nothing locks it.
 ///
+/// An interrupted write or a failed cleanup can leave temporary files in the
+/// job's folder, even if the job file never got its name. When you clear the
+/// seed, look for every file like `.orders.sealed.json.<hex>.tmp`: each can hold
+/// all that the job file holds, the seed too.
+///
 /// **A backup of the device holds the job file too.** To leave it out, keep job
 /// files in a folder of their own and set `URLResourceValues.isExcludedFromBackup`
 /// on that folder: on the file itself it is lost when the library puts a newer
@@ -45,10 +50,10 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     /// The library gets the gateway's sealing key and checks it, encrypts each
     /// request, writes the job file and the encrypted body beside it (its name
     /// with `.body`), sends the create, checks the signed receipt, marks the job
-    /// file accepted and removes the stored body. If a check of the key fails
-    /// (``SealingKeyError``), nothing is sealed, no batch is sent, and neither
-    /// file is published. An empty temporary file can stay when it cannot be
-    /// removed.
+    /// file accepted, and then removes the stored body if it can. If a check of
+    /// the key fails (``SealingKeyError``), nothing is sealed, no batch is sent,
+    /// and neither file is published. An empty temporary file can stay when it
+    /// cannot be removed.
     ///
     /// The README lists the answers after which a create is sent again, the same
     /// bytes, while `timeout` allows. `sealed_batches_not_taken` and
@@ -77,7 +82,8 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     /// What goes wrong with the batch is a ``SealedBatchError`` of one kind or
     /// another. An error of another family can come once the create has gone out:
     /// `CancellationError`, or a `POSIXError` when an acceptance could not be
-    /// written down. The batch may exist then, so keep the files that are there.
+    /// written down or the stored body not removed after it. The batch may exist
+    /// then, so keep the files that are there.
     ///
     /// - Parameters:
     ///   - endpoint: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` or

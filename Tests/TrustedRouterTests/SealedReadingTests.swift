@@ -488,7 +488,7 @@ final class SealedReadingTests: XCTestCase {
     }
 
     /// A result key that is kept elsewhere, and is asked through `asked`.
-    private struct KeptElsewhere: ExternalResultKey {
+    struct KeptElsewhere: ExternalResultKey {
         let privateHalf: [UInt8]
         let suite: String
         let publicKey: Data
@@ -650,6 +650,28 @@ final class SealedReadingTests: XCTestCase {
         let without = try await world.batches().open(job.jobFile)
         let error = await refused("result_key_missing") { try await self.all(without.results()) }
         XCTAssertTrue(error?.message.contains("kept elsewhere (unit hsm slot 1); pass it as resultKey") == true)
+    }
+
+    func testAKeyKeptElsewhereIsAskedOnceForEachAnswerAndOnlyAfterEveryCheck() async throws {
+        let world = try SealedWorld(self)
+        let asked = SealedCounter()
+        let (job, batch) = try await world.given(resultKey: try KeptElsewhere { asked.next(); return $0 })
+        let gateway = world.gateway
+        let wrong = try gateway.finished(
+            batch, answers: (0..<3).map { try gateway.answer(batch, $0, by: $0 == 2 ? other : nil) })
+        gateway.nextRead(wrong)
+        await assertCheck(3, "answer_signature", index: 2) { try await self.all(job.results()) }
+        await assertCheck(3, "answer_signature", index: 2) { try await job.verify(Data(wrong.utf8)) }
+        let whole = try gateway.finished(batch)
+        _ = try await job.verify(Data(whole.utf8))
+        XCTAssertEqual(asked.count, 0)
+        gateway.nextRead(whole)
+        var given = 0
+        for try await _ in job.results() {
+            given += 1
+            XCTAssertEqual(asked.count, given)
+        }
+        XCTAssertEqual(given, 3)
     }
 
     func testWhatTheCallersKeyThrowsEndsTheSequenceAsItIsWhateverItsType() async throws {

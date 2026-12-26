@@ -332,6 +332,21 @@ final class SealedOutcomeTests: XCTestCase {
         func decapsulate(_ enc: Data) async throws -> Data { try given() }
     }
 
+    func testAKeyKeptElsewhereIsAskedOnceForAGenuineDetailAndNeverForAnother() async throws {
+        for (signer, reason, calls) in [(other, "detail_unverified", 0), (nil, "sealed_request_rejected", 1)]
+            as [(SignerForTests?, String, Int)] {
+            let world = try SealedWorld(self)
+            let (gateway, detail, asked) = (world.gateway, self.detail, SealedCounter())
+            let answer: SealedGateway.Answer = { try gateway.detail($0, detail, by: signer) }
+            gateway.nextCreate(answer, answer)
+            let key = try SealedReadingTests.KeptElsewhere { asked.next(); return $0 }
+            await refused(reason) { try await world.create(resultKey: key) }
+            XCTAssertEqual(asked.count, calls, reason)
+            await refused(reason) { try await world.resend(resultKey: key) }
+            XCTAssertEqual(asked.count, 2 * calls, reason)
+        }
+    }
+
     func testWhatTheCallersKeyThrowsAtADetailEndsTheCreateAsItIsWhateverItsType() async throws {
         for error in [SealedFormatError("unit"), SealedJobFileError("unit", reason: "unit")] {
             let world = try SealedWorld(self)

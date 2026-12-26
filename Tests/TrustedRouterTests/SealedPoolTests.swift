@@ -119,7 +119,7 @@ final class SealedPoolTests: XCTestCase {
         let last = try await opened()
         if opens {
             let read = try await all(last.results())
-            let answers = expect["answers"].entries
+            let answers = Array(entry.inside("expect.answers"))
             XCTAssertEqual(read.map(\.index), answers.map { $0["index"].number })
             XCTAssertEqual(read.map(\.customId), answers.map { $0["custom_id"].text })
             XCTAssertEqual(read.map(\.customId), entry["custom_ids"].entries.map(\.text))
@@ -150,7 +150,7 @@ final class SealedPoolTests: XCTestCase {
         try await runVectors("gateway/pool-job.json", sets: ["cases": { entry in
             seen.add(entry["name"].text)
             return try await self.gatewaysJob(entry)
-        }], leftOut: ["cases": ["1 pool-xwing-refused": SealedVectors.noXWing]])
+        }], leftOut: ["cases": ["1 pool-xwing-refused": SealedVectors.noXWing]], inside: ["expect.answers"])
         XCTAssertEqual(seen.all, ["pool-x25519-expired", "pool-xwing-refused"])
     }
 

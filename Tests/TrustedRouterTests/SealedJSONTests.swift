@@ -70,12 +70,13 @@ final class SealedJSONTests: XCTestCase {
         for text in ["1.0", "1e0", "10E-1", "9007199254740993", "123456789012345678901234567890", "\"1\"", "true", "null"] {
             XCTAssertNil(number(text)?.spelledInteger, text)
         }
-        // Too large is no number of a field. Too far below zero is one below zero.
-        let long = String(repeating: "9", count: 400)
+        // Too large is no number of a field. Too far below zero is one below zero, as far as binary64 goes.
+        let long = String(repeating: "9", count: 308)
         XCTAssertNil(number(long)?.spelledInteger)
         XCTAssertEqual(number("-9223372036854775808")?.spelledInteger, .min)
         for text in ["-9223372036854775809", "-" + long] { XCTAssertEqual(number(text)?.spelledInteger, .min, text) }
-        for text in ["-1.5", "-1e3", "-\(long).5", "-\(long)e1"] { XCTAssertNil(number(text)?.spelledInteger, text) }
+        for text in ["-1.5", "-1e3", "-\(long).5", "-\(long)e1", "-9\(long)", "-" + String(repeating: "9", count: 400),
+                     "-" + String(repeating: "9", count: 2000)] { XCTAssertNil(number(text)?.spelledInteger, text) }
         XCTAssertEqual(number("1.0")?.wholeNumber, 1)
         XCTAssertEqual(number("10E-1")?.wholeNumber, 1)
         for text in ["0.5", "1e400", "-1e400", "1e19", "\"1\"", "false", "[1]"] {

@@ -6,12 +6,12 @@ import Foundation
 extension Batches {
     /// Makes a batch that is not encrypted on this device. No job file is written.
     ///
-    /// The create goes through the client's ordinary connection. It carries no
-    /// idempotency key, so the library sends it once. A create that ends without
-    /// a batch object (no answer, or one that cannot be read) may have made the
-    /// batch all the same, so do not simply send it again. An answer that is no
-    /// JSON object, or that has more than 256 objects and lists in one another,
-    /// cannot be read, and ends the call with a `DecodingError`.
+    /// The create goes through the client's ordinary connection. The library adds
+    /// no idempotency key, and sends it once. A successful answer without a text
+    /// gives an empty dictionary, without an `id`. Any other one that is no JSON
+    /// object, or that has more than 256 objects and lists in one another, ends
+    /// the call with a `DecodingError`. After either, and after no answer, the
+    /// batch may have been made all the same, so do not simply send it again.
     ///
     /// With a `pool` it is an order in the Pool, whose terms go as you give them.
     /// The gateway takes no create over 10 MiB, so one request that is longer
@@ -55,12 +55,13 @@ extension Batches {
     }
 
     /// Reads a batch that was made with `createUnsealed`, by its id. Once it has
-    /// ended, its results are in it. An answer that is no JSON object, or that
-    /// has more than 256 objects and lists in one another, ends the call with a
+    /// ended, its results are in it. A successful answer without a text gives an
+    /// empty dictionary. Any other one that is no JSON object, or that has more
+    /// than 256 objects and lists in one another, ends the call with a
     /// `DecodingError`.
     ///
-    /// A create that ended without a batch object left no id to read, and may
-    /// have made the batch all the same: do not simply send it again.
+    /// A create that ended without an `id` left nothing to read, and may have made
+    /// the batch all the same: do not simply send it again.
     public func retrieveUnsealed(_ id: String) async throws -> [String: JSONValue] {
         // Nothing but an id goes into the path.
         guard (try? SealedForm.batchId(id)) != nil else { throw SealedBatchError.argument("not a batch id") }
