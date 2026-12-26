@@ -52,7 +52,7 @@ enum SealedBytes {
     static let hexDigits = Array("0123456789abcdef".utf8)
     private static let base64Digits = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8)
     /// The value of each byte in base64, 255 for one that is not in its alphabet.
-    private static let base64Values: [UInt8] = {
+    static let base64Values: [UInt8] = {
         var values = [UInt8](repeating: 255, count: 256)
         for (value, digit) in base64Digits.enumerated() { values[Int(digit)] = UInt8(truncatingIfNeeded: value) }
         return values

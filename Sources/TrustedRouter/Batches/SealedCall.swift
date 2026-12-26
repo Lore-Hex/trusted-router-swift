@@ -14,20 +14,25 @@ struct SealedMachine: Sendable {
     /// Waits, and ends with CancellationError as soon as the task is cancelled.
     var sleep: @Sendable (_ seconds: TimeInterval) async throws -> Void
     var files = SealedFiles()
+    /// Checks the gateway's sealing key before anything is sealed to it.
+    var checker: any SealingKeyChecker
 
-    static let production: SealedMachine = {
-        let begun = ContinuousClock.now
-        return SealedMachine(
-            clock: { Int64(exactly: Date().timeIntervalSince1970.rounded(.down)) ?? 0 },
-            elapsed: {
-                let passed = begun.duration(to: .now).components
-                return TimeInterval(passed.seconds) + TimeInterval(passed.attoseconds) / 1e18
-            },
-            sleep: { seconds in
-                // Every pause is bounded, so this fits.
-                try await Task.sleep(nanoseconds: UInt64(min(max(seconds, 0), 3600) * 1e9))
-            })
-    }()
+    static let production = SealedMachine(
+        clock: now, elapsed: passed,
+        sleep: { seconds in
+            // Every pause is bounded, so this fits.
+            try await Task.sleep(nanoseconds: UInt64(min(max(seconds, 0), 3600) * 1e9))
+        }, checker: ProductionSealingKeyChecker.shared)
+
+    @Sendable static func now() -> Int64 {
+        Int64(exactly: Date().timeIntervalSince1970.rounded(.down)) ?? 0
+    }
+
+    private static let begun = ContinuousClock.now
+    @Sendable static func passed() -> TimeInterval {
+        let passed = begun.duration(to: .now).components
+        return TimeInterval(passed.seconds) + TimeInterval(passed.attoseconds) / 1e18
+    }
 }
 
 /// What one call brings with it.

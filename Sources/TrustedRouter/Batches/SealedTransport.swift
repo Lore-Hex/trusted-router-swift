@@ -69,13 +69,13 @@ extension TrustedRouter {
             sent.setValue(value, forHTTPHeaderField: name)
         }
         return try await SealedExchange.send(
-            sent, on: credentialFreeURLSession, limit: request.limit, readsOnly200: request.isAnonymous)
+            sent, on: credentialFreeURLSession, limit: request.limit, reads: request.isAnonymous ? .only200 : .every)
     }
 
     private func sealedHeaders(_ request: SealedRequest) -> [String: String] {
         guard !request.isAnonymous else {
-            // Like the attestation document: nothing of the client's goes with it.
-            return ["user-agent": Self.userAgent, "accept": "application/json", "accept-encoding": "identity"]
+            // Like the attestation document: nothing of the client's goes with it, its language neither.
+            return SealedExchange.anonymousHeaders.merging(["user-agent": Self.userAgent]) { _, own in own }
         }
         guard let apiKey, !apiKey.isEmpty else { return buildHeaders(headers: request.headers) }
         // The batch belongs to this key, whatever the client's default headers say.
@@ -97,8 +97,18 @@ extension TrustedRouter {
 /// makes another request: a redirect is an answer, and so is a demand for
 /// credentials.
 final class SealedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// Which answers' bodies are read. Of the others only the status counts.
+    enum Reads: Sendable {
+        case every
+        case only200
+        /// Of a 200 too, only a body that came as it is, without a content coding.
+        case only200AsItIs
+    }
+
+    static let anonymousHeaders = ["accept": "application/json", "accept-encoding": "identity", "accept-language": "en"]
+
     private let limit: Int
-    private let readsOnly200: Bool
+    private let reads: Reads
     private let lock = NSLock()
     private var continuation: CheckedContinuation<SealedReceived, Error>?
     private var outcome: Result<SealedReceived, Error>?
@@ -107,16 +117,16 @@ final class SealedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var body: [UInt8] = []
     private var sendings = 1
 
-    private init(limit: Int, readsOnly200: Bool) {
+    private init(limit: Int, reads: Reads) {
         self.limit = limit
-        self.readsOnly200 = readsOnly200
+        self.reads = reads
     }
 
     /// Ends with CancellationError as soon as the task that waits is cancelled.
     static func send(
-        _ request: URLRequest, on session: URLSession, limit: Int, readsOnly200: Bool
+        _ request: URLRequest, on session: URLSession, limit: Int, reads: Reads
     ) async throws -> SealedReceived {
-        let exchange = SealedExchange(limit: limit, readsOnly200: readsOnly200)
+        let exchange = SealedExchange(limit: limit, reads: reads)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 exchange.begin(continuation) {
@@ -172,9 +182,14 @@ final class SealedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             completionHandler(.cancel)
             return settle(.success(.nothing(failure: "an answer that is not HTTP")))
         }
-        guard !readsOnly200 || http.statusCode == 200 else {
+        guard reads == .every || http.statusCode == 200 else {
             completionHandler(.cancel)
             return answer(http)
+        }
+        let coding = http.value(forHTTPHeaderField: "content-encoding") ?? "identity"
+        guard reads != .only200AsItIs || coding.lowercased() == "identity" else {
+            completionHandler(.cancel)
+            return settle(.success(.nothing(failure: "a body with a content coding")))
         }
         lock.lock()
         self.response = http

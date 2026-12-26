@@ -64,3 +64,19 @@ func unlessCancelled<Value: Sendable>(_ work: @escaping @Sendable () async throw
         first.cancel()
     }
 }
+
+/// The outcome of `work`, or nil once so many seconds have passed. The work is
+/// told to stop then, and has to end soon after.
+func within<Value: Sendable>(
+    _ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> Value
+) async throws -> Value? {
+    try await withThrowingTaskGroup(of: Value?.self) { group in
+        defer { group.cancelAll() }
+        group.addTask { try await work() }
+        group.addTask {
+            try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            return nil
+        }
+        return try await group.next() ?? nil
+    }
+}

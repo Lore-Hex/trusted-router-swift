@@ -157,6 +157,60 @@ struct SealedValue: Sendable {
         member(name).map { text[$0.place.range] }
     }
 
+    /// The form of JSON that the signatures of The Update Framework cover:
+    /// members in the order of their names, no space, whole numbers only, and in
+    /// a string nothing but `"` and `\` as an escape. False for a number of another kind.
+    func canonical(to out: inout [UInt8]) -> Bool {
+        switch node {
+        case .null: out += Array("null".utf8)
+        case .bool(let value): out += Array((value ? "true" : "false").utf8)
+        case .number(let place):
+            let spelled = text[place.range]
+            let digits = spelled.first == UInt8(ascii: "-") ? spelled.dropFirst() : spelled
+            guard digits.allSatisfy({ 0x30...0x39 ~= $0 }), digits.count == spelled.count || digits.first != 0x30 else {
+                return false
+            }
+            out += spelled
+        case .string(let place, let escaped):
+            Self.canonical(SealedJSON.string(text, place, escaped: escaped), to: &out)
+        case .list(let items):
+            out.append(UInt8(ascii: "["))
+            for (place, item) in items.enumerated() {
+                if place > 0 { out.append(UInt8(ascii: ",")) }
+                guard SealedValue(text: text, node: item).canonical(to: &out) else { return false }
+            }
+            out.append(UInt8(ascii: "]"))
+        case .object(let members):
+            let named = members.map { (SealedJSON.string(text, $0.name, escaped: $0.escaped), $0.value) }
+                .sorted { $0.0.bytes.lexicographicallyPrecedes($1.0.bytes) }
+            out.append(UInt8(ascii: "{"))
+            for (place, member) in named.enumerated() {
+                if place > 0 { out.append(UInt8(ascii: ",")) }
+                Self.canonical(member.0, to: &out)
+                out.append(UInt8(ascii: ":"))
+                guard SealedValue(text: text, node: member.1).canonical(to: &out) else { return false }
+            }
+            out.append(UInt8(ascii: "}"))
+        }
+        return true
+    }
+
+    private static func canonical(_ string: SealedText, to out: inout [UInt8]) {
+        out.append(UInt8(ascii: "\""))
+        for byte in string.bytes {
+            if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "\\") { out.append(UInt8(ascii: "\\")) }
+            out.append(byte)
+        }
+        out.append(UInt8(ascii: "\""))
+    }
+
+    /// The members of an object in the order given, each with its value.
+    var entries: [(name: SealedText, value: SealedValue)] {
+        members.map {
+            (SealedJSON.string(text, $0.name, escaped: $0.escaped), SealedValue(text: text, node: $0.value))
+        }
+    }
+
     /// This value in the library's public form, as `JSONDecoder` gives it: a
     /// number whose value is whole is an integer, however it was spelled.
     var publicValue: JSONValue {

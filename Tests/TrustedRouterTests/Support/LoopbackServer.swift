@@ -1,6 +1,8 @@
 #if canImport(CryptoKit)
 import Foundation
 import Network
+import Security
+import XCTest
 
 /// A small HTTP server on this machine's own loopback, for what only a real
 /// connection shows: what a session sends, and how often.
@@ -23,6 +25,8 @@ final class LoopbackServer: @unchecked Sendable {
     enum Action: Sendable {
         /// The bytes of an answer. The connection stays open.
         case answer([UInt8])
+        /// The bytes, and then the end of the connection.
+        case last([UInt8])
         case hangUp
         case silence
     }
@@ -35,9 +39,14 @@ final class LoopbackServer: @unchecked Sendable {
     private var received: [Request] = []
     let port: UInt16
 
-    init(_ respond: @escaping @Sendable (Request) -> Action) throws {
+    /// With an identity the server speaks TLS.
+    init(as identity: SecIdentity? = nil, _ respond: @escaping @Sendable (Request) -> Action) throws {
         self.respond = respond
-        let parameters = NWParameters.tcp
+        let parameters = identity.map { identity in
+            let options = NWProtocolTLS.Options()
+            sec_protocol_options_set_local_identity(options.securityProtocolOptions, sec_identity_create(identity)!)
+            return NWParameters(tls: options)
+        } ?? .tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
         let ready = DispatchSemaphore(value: 0)
@@ -88,6 +97,36 @@ final class LoopbackServer: @unchecked Sendable {
         }
     }
 
+    /// How many connections are open now.
+    var open: Int {
+        queue.sync { connections.filter { if case .ready = $0.state { return true } else { return false } }.count }
+    }
+
+    /// A certificate for the loopback address that nobody vouches for, with its key.
+    static func unknownIdentity() throws -> SecIdentity {
+        let signer = CurveSigner()
+        let name = MadeDER.name("unit")
+        let day: Int64 = 86_400
+        let now = Int64(Date().timeIntervalSince1970)
+        let parts = CertificateParts(
+            issuer: name, notBefore: MadeDER.time(now - day), notAfter: MadeDER.time(now + 30 * day), subject: name,
+            info: signer.info, extensions: [
+                .init(name: CertificateParts.alternativeName, isCritical: false,
+                      value: MadeDER.sequence(MadeDER.der(0x87, [127, 0, 0, 1]))),
+                .init(name: CertificateParts.extendedKeyUsage, isCritical: false,
+                      value: MadeDER.sequence(MadeDER.oid("1.3.6.1.5.5.7.3.1")))
+            ])
+        let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, Data(parts.signed(by: signer)) as CFData))
+        let secret = try XCTUnwrap(SecKeyCreateWithData(
+            signer.privateHalf as CFData,
+            [kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeyClass: kSecAttrKeyClassPrivate]
+                as CFDictionary, nil))
+        // The system makes an identity without a keychain only through this function.
+        typealias Make = @convention(c) (CFAllocator?, SecCertificate, SecKey) -> Unmanaged<SecIdentity>?
+        let symbol = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SecIdentityCreate"))
+        return try XCTUnwrap(unsafeBitCast(symbol, to: Make.self)(nil, certificate, secret)).takeRetainedValue()
+    }
+
     static func answer(_ status: String, _ headers: [String] = [], _ body: [UInt8] = []) -> Action {
         let head = ["HTTP/1.1 \(status)", "Content-Length: \(body.count)"] + headers
         return .answer(Array((head.joined(separator: "\r\n") + "\r\n\r\n").utf8) + body)
@@ -108,14 +147,18 @@ final class LoopbackServer: @unchecked Sendable {
             case .answer(let bytes):
                 connection.send(content: Data(bytes), completion: .contentProcessed { _ in })
                 return read(connection, index, number + 1, rest)
+            case .last(let bytes):
+                return connection.send(
+                    content: Data(bytes), contentContext: .finalMessage, isComplete: true,
+                    completion: .contentProcessed { _ in connection.cancel() })
             case .hangUp: return connection.cancel()
-            case .silence: return
+            case .silence: return read(connection, index, number + 1, rest)
             }
         }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [weak self] data, _, isOver, error in
-            guard let data, error == nil else { return }
+            // The other side has closed.
+            guard let data, error == nil, !isOver else { return connection.cancel() }
             self?.read(connection, index, number, held + Array(data))
-            _ = isOver
         }
     }
 

@@ -311,6 +311,31 @@ let unitOrders = [
     #"{"custom_id":"third","body":{"messages":[],"temperature":0.5}}"#
 ].map { Array($0.utf8) }
 
+/// The production checks on evidence that the test makes: the list and the key set
+/// of the epoch that the gateway answers with, and one authority for all tests.
+final class StandInChecker: SealingKeyChecker, @unchecked Sendable {
+    static let authority = SealedAuthority()
+    private let gateway: SealedGateway
+    let custody: CustodyVerifier
+    /// The pairs of the trust hosts, if they are not the epoch's own.
+    var pairs: @Sendable (SealedHolder) -> [CustodyPair?] = { [authority.pair($0.list()), nil] }
+
+    init(_ gateway: SealedGateway) {
+        self.gateway = gateway
+        custody = CustodyVerifier(try! Self.authority.parsedRoot(), isShipped: false)
+    }
+
+    func check(_ answer: [UInt8], now: Int64, suites: [SealedSuite]) async throws -> CheckedSealingKey {
+        try custody.check(
+            answer, keySet: SealedJSON.read(gateway.epoch.keySet())!.value, now: now, suites: suites,
+            pairs: pairs(gateway.epoch))
+    }
+
+    func deciding<Made>(_ key: CheckedSealingKey, _ held: (RememberCustodyList) throws -> Made) throws -> Made {
+        try custody.deciding(key, held)
+    }
+}
+
 /// A gateway, a client of it, a folder for its files, and a time of its own.
 final class SealedWorld: @unchecked Sendable {
     let gateway = SealedGateway()
@@ -319,11 +344,14 @@ final class SealedWorld: @unchecked Sendable {
     let host: String
     /// What a pause does before it ends.
     var onPause: @Sendable (TimeInterval) async throws -> Void = { _ in }
+    /// The checks of the sealing key, on the gateway's own evidence.
+    var checker: any SealingKeyChecker
 
     init(_ test: XCTestCase) throws {
         folder = try SealedFolder(test)
         let gateway = self.gateway
         host = StandInHosts.host { try await gateway.route($0) }
+        checker = StandInChecker(gateway)
     }
 
     func client(apiKey: String? = unitCaller, headers: [String: String] = [:], session: URLSession? = nil) throws
@@ -341,7 +369,7 @@ final class SealedWorld: @unchecked Sendable {
                 try Task.checkCancellation()
                 time.pause(seconds)
                 try await onPause(seconds)
-            }, files: SealedFiles(calls: calls))
+            }, files: SealedFiles(calls: calls), checker: checker)
     }
 
     func batches(_ client: TrustedRouter? = nil, files calls: SealedFileCalls = SealedFileCalls()) throws -> Batches {

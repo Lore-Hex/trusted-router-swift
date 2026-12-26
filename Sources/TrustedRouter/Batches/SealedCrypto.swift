@@ -2,6 +2,7 @@ import Foundation
 
 #if canImport(CryptoKit)
 import CryptoKit
+import Security
 #endif
 
 // The platform's cryptography, for encrypted batches. Everything that the
@@ -88,6 +89,40 @@ enum SealedCrypto {
         return verifier.isValidSignature(signature, for: message)
     }
 
+    /// Whether this RSA key signed the message, with PKCS #1 v1.5 and SHA-256.
+    static func rs256(
+        _ signature: [UInt8], signs message: [UInt8], modulus: [UInt8], exponent: [UInt8]
+    ) throws -> Bool {
+        let spelled = DER.rsaPublicKeyPKCS1(n: Data(modulus), e: Data(exponent))
+        let kind = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic]
+        guard let verifier = SecKeyCreateWithData(spelled as CFData, kind as CFDictionary, nil) else { return false }
+        return SecKeyVerifySignature(
+            verifier, .rsaSignatureMessagePKCS1v15SHA256, Data(message) as CFData, Data(signature) as CFData, nil)
+    }
+
+    /// Whether this key signed the message. A point that is not on the curve is no key.
+    static func ecdsa(
+        _ signature: [UInt8], signs message: [UInt8], key: SealedCurveKey, hash: SealedHash
+    ) throws -> Bool {
+        switch hash {
+        case .sha256: return ecdsa(signature, SHA256.hash(data: message), key)
+        case .sha384: return ecdsa(signature, SHA384.hash(data: message), key)
+        }
+    }
+
+    private static func ecdsa(_ signature: [UInt8], _ digest: some Digest, _ key: SealedCurveKey) -> Bool {
+        switch key.curve {
+        case .p256:
+            guard let verifier = try? P256.Signing.PublicKey(x963Representation: key.point),
+                  let signed = try? P256.Signing.ECDSASignature(derRepresentation: signature) else { return false }
+            return verifier.isValidSignature(signed, for: digest)
+        case .p384:
+            guard let verifier = try? P384.Signing.PublicKey(x963Representation: key.point),
+                  let signed = try? P384.Signing.ECDSASignature(derRepresentation: signature) else { return false }
+            return verifier.isValidSignature(signed, for: digest)
+        }
+    }
+
     #else
 
     static func requirePlatform() throws {
@@ -127,6 +162,18 @@ enum SealedCrypto {
     }
 
     static func ed25519(_ signature: [UInt8], signs message: [UInt8], key: [UInt8]) throws -> Bool {
+        throw SealedCryptoUnavailableError.platform()
+    }
+
+    static func rs256(
+        _ signature: [UInt8], signs message: [UInt8], modulus: [UInt8], exponent: [UInt8]
+    ) throws -> Bool {
+        throw SealedCryptoUnavailableError.platform()
+    }
+
+    static func ecdsa(
+        _ signature: [UInt8], signs message: [UInt8], key: SealedCurveKey, hash: SealedHash
+    ) throws -> Bool {
         throw SealedCryptoUnavailableError.platform()
     }
 
