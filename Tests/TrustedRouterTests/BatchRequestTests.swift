@@ -2,6 +2,25 @@ import Foundation
 import XCTest
 @testable import TrustedRouter
 
+/// A value that has a class of Foundation, as a list has. It counts how often it is made one of that class.
+private struct Convertible: _ObjectiveCBridgeable {
+    static let conversions = SealedCounter()
+
+    func _bridgeToObjectiveC() -> NSNumber {
+        Self.conversions.next()
+        return 1
+    }
+
+    static func _forceBridgeFromObjectiveC(_ source: NSNumber, result: inout Convertible?) { result = Convertible() }
+
+    static func _conditionallyBridgeFromObjectiveC(_ source: NSNumber, result: inout Convertible?) -> Bool {
+        result = Convertible()
+        return true
+    }
+
+    static func _unconditionallyBridgeFromObjectiveC(_ source: NSNumber?) -> Convertible { Convertible() }
+}
+
 // How a request that a caller gives becomes JSON: what each value is written as,
 // what is refused, and that no value ends the process.
 final class BatchRequestTests: XCTestCase {
@@ -123,6 +142,15 @@ final class BatchRequestTests: XCTestCase {
         guard case .tooDeep? = refusal(["v": nested(SealedJSON.maxDepth - 1)]) else { return XCTFail("not refused") }
         let objects = (0..<SealedJSON.maxDepth).reduce(JSONValue.null) { inner, _ in .object(["a": inner]) }
         guard case .tooDeep? = refusal(["v": objects]) else { return XCTFail("not refused") }
+    }
+
+    /// On Linux a list that is made one of Foundation's takes everything in it along. So no question may do that.
+    func testNoValueIsMadeOneOfFoundationsOnItsWay() {
+        let values: [Any] = [Convertible(), [Convertible()], [[Convertible() as Any]], Optional(Convertible()) as Any]
+        for value in values {
+            guard case .notJSON? = refusal(["v": value]) else { return XCTFail("not refused") }
+        }
+        XCTAssertEqual(Convertible.conversions.count, 0)
     }
 
     func testARequestIsWrittenNoFurtherThanABatchCanBe() throws {

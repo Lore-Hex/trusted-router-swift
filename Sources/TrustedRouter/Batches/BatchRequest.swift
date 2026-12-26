@@ -134,7 +134,11 @@ struct BatchJSON {
             guard let held = optional.held else { return add("null") }
             return try write(held, depth: depth)
         }
+        // These two are asked for by the type. A cast to a class of Foundation first
+        // makes the value one of Foundation's, and on Linux that takes a list with
+        // everything in it, once more at each level.
         guard !(type(of: value) is NSNumber.Type) else { return try write(number: value) }
+        guard !(type(of: value) is NSNull.Type) else { return add("null") }
         switch value {
         case let text as String: write(text)
         case let text as Substring: write(String(text))
@@ -145,7 +149,6 @@ struct BatchJSON {
         case let number as CGFloat: try write(number.isFinite, Double(number).description)
         case let number as Decimal: try write(number.isFinite, number.description)
         case let value as JSONValue: try write(value, depth: depth)
-        case is NSNull: add("null")
         case let members as [String: Any]: try write(members: members, depth: depth)
         case let list as [Any]: try write(list: list, depth: depth)
         default: throw BatchRequest.Refusal.notJSON
