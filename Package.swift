@@ -35,7 +35,12 @@ if FileManager.default.fileExists(atPath: URL(fileURLWithPath: #filePath)
             dependencies: ["TrustedRouter"],
             resources: [
                 .copy("Fixtures/receipts"),
-                .copy("Fixtures/auth-wire-fixtures.json")
+                .copy("Fixtures/auth-wire-fixtures.json"),
+                .copy("Fixtures/sealed-batches"),
+                .copy("Fixtures/sealed-batches.source.json"),
+                .copy("Fixtures/signed-release"),
+                .copy("Fixtures/digest-spellings.json"),
+                .copy("Fixtures/sigstore-metadata.json")
             ])
     )
 }

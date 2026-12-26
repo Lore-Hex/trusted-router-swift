@@ -45,7 +45,8 @@ def main():
     metadata = ['python3', 'scripts/test-consumer-dx.py', 'ConsumerDXTests.test_metadata']
     examples = ['python3', 'scripts/check-examples.py', '--modules', modules]
     docs = ['python3', 'scripts/check-public-docs.py', '--modules', modules]
-    for command in (listing, metadata, examples, docs):
+    unreachable = ['python3', 'scripts/check-unreachable.py', '--modules', modules]
+    for command in (listing, metadata, examples, docs, unreachable):
         run(command)
 
     stray = ROOT / 'Sources/TrustedRouter/accidental-scratch.txt'
@@ -88,6 +89,20 @@ def main():
     finally:
         run(build)
     run(docs)
+
+    # With this type in reach, a program could choose the randomness of an encrypted batch.
+    path = ROOT / 'Sources/TrustedRouter/Batches/SealedCall.swift'
+    marker = b'struct SealedDraws: Sendable {'
+    if path.read_bytes().count(marker) != 1:
+        raise SystemExit('Stale reach mutation')
+    try:
+        with changed(path, path.read_bytes().replace(marker, b'public ' + marker, 1)):
+            run(build)
+            run(unreachable, 'REACHABLE SealedDraws')
+            print('NOTICED randomness-within-reach', flush=True)
+    finally:
+        run(build)
+    run(unreachable)
 
     # Exercise every manifest invariant against an actual decoded release manifest.
     spec = importlib.util.spec_from_file_location('consumer', ROOT / 'scripts/test-consumer-dx.py')

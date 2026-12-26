@@ -12,7 +12,7 @@ import CryptoKit
 import Security
 #endif
 
-#if canImport(AuthenticationServices)
+#if canImport(AuthenticationServices) && !os(tvOS) && !os(watchOS)
 import AuthenticationServices
 #endif
 
@@ -336,7 +336,7 @@ public func fetchUserInfo(
 
 // MARK: - High-level interactive helper (Apple platforms only)
 
-#if canImport(AuthenticationServices)
+#if canImport(AuthenticationServices) && !os(tvOS) && !os(watchOS)
 
 /// High-level browser OAuth helper built on `ASWebAuthenticationSession`.
 ///
@@ -346,7 +346,7 @@ public func fetchUserInfo(
 ///
 /// Linux builds (QuillUI cross-platform) get the pure PKCE/exchange/userinfo
 /// functions above; this interactive helper is compiled only where
-/// `AuthenticationServices` exists.
+/// `AuthenticationServices` can show the sheet, which tvOS and watchOS cannot.
 @available(macOS 10.15, iOS 13.0, tvOS 16.0, *)
 @MainActor
 public final class TrustedRouterOAuth {
