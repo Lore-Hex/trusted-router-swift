@@ -79,7 +79,8 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
     /// The job is read when the first answer is asked for. Nothing is given
     /// before the signed summary and the whole set of answers have passed their
     /// checks. An answer that then does not open ends the sequence with
-    /// ``SealedCheckError`` (check 4). Answers are opened one at a time.
+    /// ``SealedCheckError`` (check 4). An error of your own `decapsulate` comes
+    /// as it is. Answers are opened one at a time.
     ///
     /// - Parameter timeout: Seconds within which another request for the answers may start.
     public func results(timeout: TimeInterval = 60) -> SealedBatchResults {

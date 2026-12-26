@@ -4,12 +4,13 @@
 
 - End-to-end encrypted batches, as `client.batches`. `create` checks the gateway's
   sealing key, encrypts each request on your machine, and keeps the job in a job file
-  before it sends anything. `open`, `refresh`, `wait` and `results` follow the job and
-  open its signed answers, `verify` checks saved ones, and `create(jobFile:)` sends the
-  stored bytes again when the outcome of a create is not known. The job file works with
-  the Python, JavaScript and Go clients too.
-- Each request of a sealed batch goes to a confidential provider unless its body names a
-  lower privacy level: the README says how, and what stays visible.
+  before it sends the batch. A failed check leaves no job file and no body. `open`,
+  `refresh`, `wait` and `results` follow the job and open its signed answers, `verify`
+  checks saved ones, and `create(jobFile:)` sends the stored bytes again when the outcome
+  of a create is not known. The job file works with the Python, JavaScript and Go clients
+  too.
+- By default, each request of a sealed batch goes to a confidential provider. A request's
+  body can allow others: the README says how, and what stays visible.
 - With a `pool`, an encrypted batch is an order in TrustedRouter's Pool, at your price
   and on confidential providers only.
 - Encrypted batches need CryptoKit. On Linux such a call ends with

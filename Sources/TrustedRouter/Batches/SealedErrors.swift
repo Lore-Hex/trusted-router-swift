@@ -11,9 +11,10 @@ import Foundation
 // from that request (its `custom_id`, for one).
 //
 // These errors are a family of their own, under SealedBatchError. They are not
-// TrustedRouterError. A call can also throw what is not about the batch:
-// CancellationError when its task was cancelled, and POSIXError for a file that
-// the system cannot read or write.
+// TrustedRouterError. A job file or a body that cannot be read is a
+// SealedJobFileError. A call can also throw what is not about the batch:
+// CancellationError when its task was cancelled, and POSIXError for what the
+// system cannot write.
 
 /// What a read found of the batch that a job made with `replaces` replaces.
 public struct ReplacedBatch: Sendable, Equatable {
@@ -33,7 +34,8 @@ public struct ReplacedBatch: Sendable, Equatable {
     public let jobFile: String
     /// Something that its epoch signed was found, so that batch was accepted.
     public let accepted: Bool
-    /// Its job file is still there. It alone opens that batch's answers.
+    /// Its job file is still there. That batch's answers open with the result
+    /// key that this file was made with, and with no other.
     public let jobFileFound: Bool
     /// What was found, when something was.
     public let evidence: Evidence?
@@ -41,7 +43,8 @@ public struct ReplacedBatch: Sendable, Equatable {
 
 /// Base of the errors about an encrypted batch, its key and its files.
 public class SealedBatchError: Error, LocalizedError, CustomStringConvertible, @unchecked Sendable {
-    /// Explanation in plain words. It never holds a key, a request or an answer.
+    /// Explanation in plain words. It never holds a key or an answer. That of a
+    /// ``SealedRequestRejectedError`` can quote the request, so log `reason` alone.
     public internal(set) var message: String
     /// A short stable word for the rule or the answer that stopped the call.
     public let reason: String
@@ -58,9 +61,9 @@ public class SealedBatchError: Error, LocalizedError, CustomStringConvertible, @
         SealedBatchError(message: message, reason: "invalid_argument")
     }
 
-    /// Human-readable explanation suitable for error presentation.
+    /// The `message`, which can quote a request that the gateway rejected.
     public var errorDescription: String? { message }
-    /// Textual representation of this error.
+    /// The `message`, which can quote a request that the gateway rejected.
     public var description: String { message }
 }
 
@@ -125,8 +128,10 @@ public final class SealingKeyError: SealedBatchError, @unchecked Sendable {
     }
 }
 
-/// A job file that is not in its form, or that does not hold together (a seed
-/// that does not give its public key, among others).
+/// The job file or its body stopped the call: it is missing, its name is taken,
+/// another program changed it, it cannot be read, or it does not hold together (a
+/// seed that does not give its public key, among others). Keep both files: that
+/// one cannot be read may only be the access rights.
 public final class SealedJobFileError: SealedBatchError, @unchecked Sendable {
     /// The file concerned, when it is known.
     public let path: String?

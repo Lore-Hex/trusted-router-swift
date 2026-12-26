@@ -7,12 +7,13 @@ import Foundation
 /// comes back encrypted to a key that only you hold. ``TrustedRouter/batches``
 /// gives this value.
 ///
-/// **Each encrypted request goes to a confidential provider.** To allow other
-/// providers, set `provider.min_privacy` in the request's body: `"zdr"` allows
-/// any that keeps nothing, and `"open"` any at all. A provider that is not
-/// confidential sees that request and its answer, and TrustedRouter may be able
-/// to see them through its account with that provider. An embeddings request may
-/// set no other provider preference, and an encrypted Pool order takes none.
+/// **By default, each encrypted request goes to a confidential provider.** To
+/// allow other providers, set `provider.min_privacy` in the request's body:
+/// `"zdr"` allows any that keeps nothing, and `"open"` any at all. If a request
+/// goes to a provider that is not confidential, that provider sees the request
+/// and its answer, and TrustedRouter may be able to see them through its account
+/// with that provider. An embeddings request may set no other provider
+/// preference, and an encrypted Pool order takes none.
 ///
 /// **The job file is the job.** For a result key that the library made, it holds
 /// the key's private seed in the clear: whoever has the file can read the
@@ -146,8 +147,8 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
         return try job(place, of: nil, resultKey)
     }
 
-    private func job(
     /// The job as its file has it now. With `batchId` the file must still hold that batch.
+    private func job(
         _ place: SealedPlace, of batchId: String?, _ resultKey: (any ExternalResultKey)?
     ) throws -> SealedBatchJob {
         let record = try machine.files.readJobFile(place, expected: batchId)

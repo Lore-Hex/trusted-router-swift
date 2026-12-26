@@ -184,8 +184,8 @@ publishing a gateway release that does it. If every enclave that holds the key s
 the key is gone, and a batch that has not finished cannot be (`outcome` `.keyLost`,
 below).
 
-**Each sealed request goes to a confidential provider.** It runs the model on verified
-hardware and keeps nothing. The
+**By default, each sealed request goes to a confidential provider.** It runs the model
+on verified hardware and keeps nothing. The
 [model list](https://trustedrouter.com/models?filter=confidential) shows which models
 have one. If none of them can run a request's model, that request's answer is an error,
 and nothing is charged for it. For now, Privatemode gets no sealed request, and NEAR AI
@@ -193,10 +193,10 @@ gets none for GLM 5.3 Flash.
 
 To allow other providers, set `provider.min_privacy` in the request's body:
 `"provider": ["min_privacy": "zdr"]` allows any that keeps nothing, and `"open"` in its
-place allows any at all. A provider that is not confidential sees that request and its
-answer, and TrustedRouter may be able to see them through its account with that
-provider. An embeddings request may set no other provider preference, and a sealed Pool
-order takes none.
+place allows any at all. If a request goes to a provider that is not confidential, that
+provider sees the request and its answer, and TrustedRouter may be able to see them
+through its account with that provider. An embeddings request may set no other provider
+preference, and a sealed Pool order takes none.
 
 **What stays visible.** The gateway's operator sees what prices and routes the
 requests, as with any other call: the API key that owns the batch, the endpoint, the
@@ -303,16 +303,27 @@ What each call checks before it returns anything:
 - `verify(_:)` makes those checks, without the network, on the answer to a read
   that you saved as it came.
 
-A create whose outcome is not known (no answer, one that cannot be read or does not
-verify, a `429`, a `5xx`) is sent again, the same bytes, while another attempt fits
-in `timeout` seconds: 300 for a create and 60 for a read unless you say otherwise.
-The first attempt is always made, and one under way is not cut short. The library
-never seals the same requests a second time by itself. If the outcome stays unknown,
-`SealedCreateUncertainError` says that **the batch may exist**, and both files stay.
+A create is sent again, the same bytes, while its outcome is not known and another
+attempt fits in `timeout` seconds: 300 for a create and 60 for a read unless you say
+otherwise. That is so after no answer, a `429`, a `5xx`, a `200` or `202` without a
+receipt that verifies, and a `409` in one of three cases: no error code can be read in
+it (a body over 4,096 bytes is not read), the code is `sealing_key_unknown`, or the
+code is `sealing_key_expired` and no refusal in it verifies. Any other `409` ends the
+create. After a refusal that verifies, the library first looks for the batch by its
+ID, since an earlier attempt may have got through. The first attempt is always made,
+and one under way is not cut short.
+
+The library never seals the same requests a second time by itself. If the outcome
+stays unknown, `SealedCreateUncertainError` says that **the batch may exist**, and
+both files stay.
+
 Cancelling the task ends a call at once, whatever it waits for, with
 `CancellationError`, and the library sends nothing more for it. (An update of the
-Sigstore root that is under way goes on, since all calls share it.) A create that had
-gone out by then may exist too, and its files stay. Then
+Sigstore root that is under way goes on, since all calls share it.) A call that has
+what it needs by then still returns it, and an acceptance that is known is always kept
+in the job file. A create that had gone out may exist too, and its files stay.
+
+If a batch may exist,
 
 - `create(jobFile:)` alone sends the stored body again,
 - `refresh()` of the opened job looks for the batch, or
@@ -327,11 +338,13 @@ a create was sent.
 
 What goes wrong has an error of a family of its own, `SealedBatchError`, with a
 `reason` that is stable: `SealingKeyError` (nothing was sealed), `SealedCreateError`
-and its kinds, `SealedBatchReadError` and `SealedCheckError`. A file that the system
-cannot read or write is a `POSIXError`. An answer of the gateway that nothing signs is
-named by its code and never quoted. A request that is not valid is named by the signed
-detail that the gateway sealed to you (`SealedRequestRejectedError`): its message can
-be about your request, so treat it as private.
+and its kinds, `SealedBatchReadError` and `SealedCheckError`. A job file or a body that
+cannot be read is a `SealedJobFileError`. Keep both files then: it may only be the
+access rights. A `POSIXError` is for what the system cannot write. An answer of the
+gateway that nothing signs is named by its code and never quoted. A request that is not
+valid is named by the signed detail that the gateway sealed to you
+(`SealedRequestRejectedError`). Its message can quote your request, so log `reason`
+alone.
 
 **Save finished results before the deadline.** A finished batch is served for 28
 days from `endedAt` in the signed summary, and a Pool order for 25. After that a read
@@ -387,6 +400,11 @@ Encrypted batches have these limits in this client:
   set of answers, which is held in memory while it is checked.
 - **50,000 requests and 10 MiB** in one batch at most. The 10 MiB are the sealed
   body's, which is about 7.5 MiB of requests.
+- **JSON of 256 levels** at most, that is of objects and lists in one another, in a
+  request with its `custom_id` and in all that is read, with up to 4 million values in
+  an answer of the gateway and 32 million in an opened one. An opened answer beyond
+  that has no `response`, `error` or `customId`, and its `plaintext` is there all the
+  same.
 
 Unsealed batches use the plain batch API, and need none of this. They work on Linux
 too:

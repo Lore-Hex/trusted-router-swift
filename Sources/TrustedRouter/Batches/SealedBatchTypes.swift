@@ -95,16 +95,23 @@ public struct SealedBatchResult: Sendable, Equatable, CustomStringConvertible, C
     CustomReflectable {
     /// The request's position, from 0.
     public let index: Int
-    /// Your own name for the request.
+    /// Your own name for the request. It is nil when the opened answer is not
+    /// JSON, or has more than 256 levels of objects and lists or 32 million
+    /// values. `plaintext` has it all the same.
     public let customId: String?
-    /// The endpoint's response, when the request succeeded.
+    /// The endpoint's response, when the request succeeded. It is nil too for an
+    /// answer that is not JSON or goes beyond what `customId` says, and
+    /// `plaintext` has it all the same. Two names of one object that differ only
+    /// in their Unicode form are one in a Swift dictionary: `plaintext` has both.
     public let response: JSONValue?
-    /// What went wrong, when the request failed.
+    /// What went wrong, when the request failed. It is nil too for an answer
+    /// that is not JSON or goes beyond what `customId` says, and `plaintext` has
+    /// it all the same.
     public let error: JSONValue?
     /// Names the run of a Pool order that gave the answer. Otherwise it is empty.
     public let run: String
-    /// The answer as it opened, which is JSON. `customId`, `response` and
-    /// `error` are read from it.
+    /// The answer as it opened, byte for byte. `customId`, `response` and
+    /// `error` are read from it as JSON.
     public let plaintext: Data
 
     /// The request's position. The answer itself is not shown.

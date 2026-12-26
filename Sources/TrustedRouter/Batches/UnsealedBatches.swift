@@ -9,7 +9,8 @@ extension Batches {
     /// The create goes through the client's ordinary connection. It carries no
     /// idempotency key, so it is not sent again when its answer is lost: that
     /// batch may exist. With a `pool` it is an order in the Pool, whose terms go
-    /// as you give them.
+    /// as you give them. The gateway takes no create over 10 MiB, so one request
+    /// that is longer alone is refused before anything is sent.
     ///
     /// - Parameters:
     ///   - endpoint: `/v1/chat/completions`, `/v1/responses`, `/v1/messages` or
@@ -61,7 +62,6 @@ extension Batches {
     private func unsealed(_ method: String, _ rest: String, _ body: Data?) async throws -> [String: JSONValue] {
         let raw: Data = try await client.request(
             method: method, path: client.apiHostRoot + SealedCall.batchesPath + rest, body: body)
-    }
         // Not with JSONDecoder: it calls itself for each object and list in another one, and some
         // hundred of them take more stack than a task has, which ends the process.
         let text = raw.isEmpty ? SealedBytes.utf8("{}") : Array(raw)
@@ -71,6 +71,7 @@ extension Batches {
                 codingPath: [], debugDescription: "the answer is not a JSON object, or has more than 256 levels"))
         }
         return batch
+    }
 }
 
 extension BatchPool {
