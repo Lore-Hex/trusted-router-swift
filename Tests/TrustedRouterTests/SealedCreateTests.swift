@@ -218,6 +218,29 @@ final class SealedCreateTests: XCTestCase {
         }
     }
 
+    func testEveryCaseOfTheSharedKeyChecksThroughACreate() async throws {
+        var sent = 0
+        try await runVectors("sealing-document.json", sets: ["cases": runsWhole { [self] entry in
+            let (world, checker) = (try SealedWorld(self), try VectorChecker(entry))
+            world.time.unix = VectorChecker.now
+            world.checker = checker
+            world.gateway.nextKey { _ in StandInAnswer(200, checker.answer) }
+            world.gateway.nextCreate(unknownSeal)
+            let (expect, name) = (entry["expect"], entry["variant"].text)
+            guard expect["accepted"].flag else {
+                await refused(expect["check"].number, VectorChecker.reason(expect), name) { try await world.create() }
+                return assertNothingMade(world, asked: [keyPath])
+            }
+            sent += 1
+            await createError(
+                "sealed_batches_not_taken", .notTaken, status: 400, as: SealedBatchesNotTakenError.self
+            ) { try await world.create() }
+            XCTAssertEqual(world.gateway.asked, [keyPath, createPath], name)
+            XCTAssertEqual(world.folder.names, [bodyFile, main], name)
+        }])
+        XCTAssertEqual(sent, 11)
+    }
+
     func testAURLThatHoldsUserInformationIsAskedNothing() async throws {
         let world = try SealedWorld(self)
         let client = try TrustedRouter(options: TrustedRouterOptions(
@@ -438,11 +461,16 @@ final class SealedCreateTests: XCTestCase {
         let world = try SealedWorld(self)
         for (key, reason) in [
             (Elsewhere(suite: "unit"), "unknown_suite"), (Elsewhere(publicKey: Data([1])), "public_key_unusable"),
-            (Elsewhere(publicKey: Data(count: 32)), "public_key_unusable"), (Elsewhere(name: ""), "invalid_argument"),
-            (Elsewhere(suite: SealedVectors.xwing), "xwing_unavailable")
+            (Elsewhere(publicKey: Data(count: 32)), "public_key_unusable"), (Elsewhere(name: ""), "invalid_argument")
         ] {
             await refused(reason) { try await world.create(resultKey: key) }
         }
+        let key = Elsewhere(suite: SealedVectors.xwing)
+        let error = await refused("xwing_unavailable") { try await world.create(resultKey: key) }
+        XCTAssertEqual(
+            error?.message,
+            "the X-Wing suite needs ML-KEM-768, which this version of the library does not carry; the X25519 suite works "
+                + "here, and the Python and Go clients open an X-Wing job")
         assertNothingMade(world)
     }
 

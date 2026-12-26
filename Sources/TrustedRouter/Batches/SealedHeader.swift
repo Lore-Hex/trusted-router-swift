@@ -165,9 +165,12 @@ enum SealedMessages {
         return SealedBytes.hex(try SealedCrypto.sha256(named).prefix(16))
     }
 
-    /// The additional data of the request at `index`.
-    static func item(_ index: Int) -> [UInt8] {
-        SealedBytes.canonical("item", SealedBytes.u64(index))
+    /// The additional data of the request at `index`, which is below the most that a batch holds.
+    static func item(_ index: Int) throws -> [UInt8] {
+        guard 0..<SealedLimits.requests ~= index else {
+            throw SealedFormatError.invalidValue("the index of a request")
+        }
+        return SealedBytes.canonical("item", SealedBytes.u64(index))
     }
 
     private static func hash(_ headerHash: String) throws -> [UInt8] {

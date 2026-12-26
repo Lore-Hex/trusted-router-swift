@@ -155,26 +155,18 @@ extension SealedJobRecord {
     /// `receipt` and `refusal`, whose signatures verify; `replaces` names
     /// another batch. As in ordinary JSON, the last of a repeated member counts.
     init(parsing raw: [UInt8]) throws {
-        try self.init(form: raw)
-        try check()
+        try self.init(raw, isChecked: true)
     }
 
-    /// The members and their forms alone. `check` holds them against each other.
+    /// The members and their forms alone, which needs no cryptography.
     init(form raw: [UInt8]) throws {
-        guard raw.count <= SealedLimits.jobFile else { throw Self.refused("the job file is too large") }
-        guard SealedJSON.isUTF8(raw), let document = SealedJSON.read(raw) else {
-            throw Self.refused("the job file is not JSON")
-        }
-        let value = document.value
-        guard value.isObject else { throw Self.refused("the job file must be an object") }
-        if let given = value["v"], given.spelledInteger != Self.version {
-            if let newer = given.spelledInteger, newer > Self.version {
-                throw Self.refused(
-                    "this job file is version \(newer), newer than this library's version \(Self.version)",
-                    "job_file_version")
-            }
-            throw Self.refused("this library reads job files of version \(Self.version)", "job_file_version")
-        }
+        try self.init(raw, isChecked: false)
+    }
+
+    /// Each member is held against the earlier ones as soon as it is read, in
+    /// the order of the other clients: of two faults all of them name the same.
+    private init(_ raw: [UInt8], isChecked: Bool) throws {
+        let value = try Self.object(raw)
         let top = try SealedJobMembers(
             value, "the job file",
             ["v", "batch_id", "endpoint", "model", "count", "header", "enc", "result_key", "epoch", "key_evidence",
@@ -182,26 +174,20 @@ extension SealedJobRecord {
             optional: ["body", "receipt", "refusal", "replaces", "custom_ids"])
         header = try top.bytes("header")
         enc = try top.bytes("enc")
+        let parsed = isChecked ? try Self.parsed(header, enc) : nil
         guard let id = value["batch_id"]?.string else { throw Self.refused("batch_id must be a string") }
-        guard let endpoint = value["endpoint"]?.string, let model = value["model"]?.string,
-              let count = value["count"]?.spelledInteger.flatMap({ Int(exactly: $0) }) else {
-            throw Self.refused("endpoint, model and count must be strings and a whole number")
+        if let parsed, !id.isSame(as: parsed.batchId) {
+            throw Self.mismatch("batch_id is not the hash of the header and enc")
         }
         batchId = id.string
-        self.endpoint = endpoint.string
-        self.model = model.string
-        self.count = count
-        (resultSuite, resultPublic, holder) = try Self.resultKey(value["result_key"])
-        let held = try SealedJobMembers(
-            value["epoch"], "epoch", ["id", "result_signing_key", "seal_not_after", "open_not_after"])
-        epoch = Epoch(
-            id: try held.id("id"), resultSigningKey: try held.bytes("result_signing_key", size: 32),
-            sealNotAfter: try held.whole("seal_not_after"), openNotAfter: try held.whole("open_not_after"))
-        let kept = try SealedJobMembers(
-            value["key_evidence"], "key_evidence", ["document", "att", "custody_list", "custody_bundle"])
-        evidence = SealedKeyEvidence(
-            document: try kept.bytes("document"), att: try kept.text("att"),
-            custodyList: try kept.bytes("custody_list"), custodyBundle: try kept.bytes("custody_bundle"))
+        (endpoint, model, count) = try Self.request(value, parsed?.header)
+        (resultSuite, resultPublic, holder) = try Self.resultKey(value["result_key"], isChecked: isChecked)
+        if let header = parsed?.header, resultSuite != header.resultSuite || resultPublic != header.resultPublic {
+            throw Self.mismatch("the result key is not the header's")
+        }
+        epoch = try Self.epoch(value["epoch"])
+        evidence = try Self.evidence(value["key_evidence"])
+        if let parsed { try Self.check(epoch, evidence, parsed.header) }
         let states = [SealedBatchState.sealed, .accepted, .refused]
         guard let state = states.first(where: { value["state"]?.string?.isSame(as: $0.rawValue) == true }) else {
             throw Self.refused("state must be sealed, accepted or refused")
@@ -210,14 +196,50 @@ extension SealedJobRecord {
         body = try value["body"].map(Self.bareName)
         receipt = value["receipt"] == nil ? nil : SealedBytes.base64(try top.bytes("receipt", size: 64))
         refusal = value["refusal"] == nil ? nil : SealedBytes.base64(try top.bytes("refusal"))
-        replaces = try value["replaces"].map(Self.replaces)
-        customIds = try value["custom_ids"].map { ids in
-            let names = ids.list?.compactMap(\.string) ?? []
-            guard names.count == count, ids.list?.count == count else {
-                throw Self.refused("custom_ids must be one string for each request")
-            }
-            return names
+        if isChecked { try checkState() }
+        if let ids = value["custom_ids"] { customIds = try Self.customIds(ids, count) }
+        if let other = value["replaces"] { replaces = try Self.replaces(other, of: isChecked ? batchId : nil) }
+    }
+
+    private static func object(_ raw: [UInt8]) throws -> SealedValue {
+        guard raw.count <= SealedLimits.jobFile else { throw refused("the job file is too large") }
+        guard SealedJSON.isUTF8(raw), let document = SealedJSON.read(raw) else {
+            throw refused("the job file is not JSON")
         }
+        let value = document.value
+        guard value.isObject else { throw refused("the job file must be an object") }
+        if let given = value["v"], given.spelledInteger != version {
+            if let newer = given.spelledInteger, newer > version {
+                throw refused(
+                    "this job file is version \(newer), newer than this library's version \(version)",
+                    "job_file_version")
+            }
+            throw refused("this library reads job files of version \(version)", "job_file_version")
+        }
+        return value
+    }
+
+    private static func parsed(_ header: [UInt8], _ enc: [UInt8]) throws -> (header: SealedHeader, batchId: String) {
+        do {
+            return (try SealedHeader(parsing: header), try SealedMessages.batchId(header: header, enc: enc))
+        } catch let error as SealedFormatError {
+            throw refused("the header or enc is not a sealed batch's: \(error.reason)")
+        }
+    }
+
+    private static func request(
+        _ value: SealedValue, _ header: SealedHeader?
+    ) throws -> (endpoint: String, model: String, count: Int) {
+        guard let endpoint = value["endpoint"]?.string, let model = value["model"]?.string,
+              let count = value["count"]?.spelledInteger.flatMap({ Int(exactly: $0) }) else {
+            throw refused("endpoint, model and count must be strings and a whole number")
+        }
+        // By their bytes: Swift calls some other letters equal to one of ASCII.
+        if let header,
+           !endpoint.isSame(as: header.endpoint) || !model.isSame(as: header.model) || count != header.count {
+            throw mismatch("the endpoint, model or count is not the header's")
+        }
+        return (endpoint.string, model.string, count)
     }
 
     private static func bareName(_ value: SealedValue) throws -> SealedText {
@@ -228,7 +250,9 @@ extension SealedJobRecord {
         return name
     }
 
-    private static func resultKey(_ value: SealedValue?) throws -> (SealedSuite, [UInt8], Holder) {
+    private static func resultKey(
+        _ value: SealedValue?, isChecked: Bool
+    ) throws -> (SealedSuite, [UInt8], Holder) {
         let held = try SealedJobMembers(
             value, "result_key", ["suite", "public_key"], optional: ["private_seed", "external"])
         guard let name = value?["suite"]?.string, let suite = SealedSuite(rawValue: name.string) else {
@@ -239,91 +263,90 @@ extension SealedJobRecord {
             throw refused("result_key holds exactly one of private_seed and external")
         }
         guard value?["external"] == nil else { return (suite, publicKey, .external(try held.text("external"))) }
-        return (suite, publicKey, .seed(try held.bytes("private_seed", size: 32)))
+        let seed = try held.bytes("private_seed", size: 32)
+        guard try !isChecked || SealedRecipient.publicHalf(suite, seed: seed) == publicKey else {
+            throw refused(
+                "the job file's private_seed does not give its public_key; the file is refused",
+                "job_file_seed_mismatch")
+        }
+        return (suite, publicKey, .seed(seed))
     }
 
-    private static func replaces(_ value: SealedValue) throws -> Replaces {
-        let held = try SealedJobMembers(value, "replaces", ["batch_id", "header", "enc", "epoch", "job_file"])
-        guard let id = value["batch_id"]?.string, let batchId = try? SealedForm.batchId(id.bytes) else {
-            throw refused("replaces does not hold a sealed batch's header and enc")
+    private static func epoch(_ value: SealedValue?) throws -> Epoch {
+        let held = try SealedJobMembers(
+            value, "epoch", ["id", "result_signing_key", "seal_not_after", "open_not_after"])
+        return Epoch(
+            id: try held.id("id"), resultSigningKey: try held.bytes("result_signing_key", size: 32),
+            sealNotAfter: try held.whole("seal_not_after"), openNotAfter: try held.whole("open_not_after"))
+    }
+
+    private static func evidence(_ value: SealedValue?) throws -> SealedKeyEvidence {
+        let kept = try SealedJobMembers(
+            value, "key_evidence", ["document", "att", "custody_list", "custody_bundle"])
+        return SealedKeyEvidence(
+            document: try kept.bytes("document"), att: try kept.text("att"),
+            custodyList: try kept.bytes("custody_list"), custodyBundle: try kept.bytes("custody_bundle"))
+    }
+
+    private static func customIds(_ value: SealedValue, _ count: Int) throws -> [SealedText] {
+        let names = value.list?.compactMap(\.string) ?? []
+        guard names.count == count, value.list?.count == count else {
+            throw refused("custom_ids must be one string for each request")
         }
+        return names
+    }
+
+    /// `batchId` is the batch of this job file, or nil when nothing is held against anything.
+    private static func replaces(_ value: SealedValue, of batchId: String?) throws -> Replaces {
+        let held = try SealedJobMembers(value, "replaces", ["batch_id", "header", "enc", "epoch", "job_file"])
         let header = try held.bytes("header")
         let enc = try held.bytes("enc")
+        let named: String
+        let other: String?
+        do {
+            other = batchId == nil ? nil : try SealedMessages.batchId(header: header, enc: enc)
+            named = try SealedForm.batchId(value["batch_id"]?.string?.bytes ?? [])
+        } catch is SealedFormatError {
+            throw refused("replaces does not hold a sealed batch's header and enc")
+        }
+        guard other == nil || named == other else {
+            throw mismatch("replaces.batch_id is not the hash of its header and enc")
+        }
+        guard named != batchId else { throw mismatch("replaces must not name this batch itself") }
         let epoch = try SealedJobMembers(value["epoch"], "replaces.epoch", ["id", "result_signing_key"])
         return Replaces(
-            batchId: batchId, header: header, enc: enc, epochId: try epoch.id("id"),
+            batchId: named, header: header, enc: enc, epochId: try epoch.id("id"),
             resultSigningKey: try epoch.bytes("result_signing_key", size: 32), jobFile: try held.text("job_file"))
     }
 
-    // MARK: - Checking
-
-    func check() throws {
-        let parsed: SealedHeader
-        let named: String
-        do {
-            parsed = try SealedHeader(parsing: header)
-            named = try SealedMessages.batchId(header: header, enc: enc)
-        } catch let error as SealedFormatError {
-            throw Self.refused("the header or enc is not a sealed batch's: \(error.reason)")
-        }
-        guard batchId == named else { throw Self.mismatch("batch_id is not the hash of the header and enc") }
-        // By their bytes: Swift calls some other letters equal to one of ASCII.
-        guard endpoint.utf8.elementsEqual(parsed.endpoint.utf8), model.utf8.elementsEqual(parsed.model.utf8),
-              count == parsed.count else {
-            throw Self.mismatch("the endpoint, model or count is not the header's")
-        }
-        guard resultSuite == parsed.resultSuite, resultPublic == parsed.resultPublic else {
-            throw Self.mismatch("the result key is not the header's")
-        }
-        if case .seed(let seed) = holder {
-            guard try SealedRecipient.publicHalf(resultSuite, seed: seed) == resultPublic else {
-                throw Self.refused(
-                    "the job file's private_seed does not give its public_key; the file is refused",
-                    "job_file_seed_mismatch")
-            }
-        }
-        try checkEpoch(parsed)
-        try checkState(try view())
-        guard let replaces else { return }
-        let other: String
-        do {
-            other = try SealedMessages.batchId(header: replaces.header, enc: replaces.enc)
-        } catch is SealedFormatError {
-            throw Self.refused("replaces does not hold a sealed batch's header and enc")
-        }
-        guard replaces.batchId == other else {
-            throw Self.mismatch("replaces.batch_id is not the hash of its header and enc")
-        }
-        guard other != named else { throw Self.mismatch("replaces must not name this batch itself") }
-    }
-
-    private func checkEpoch(_ parsed: SealedHeader) throws {
+    private static func check(_ epoch: Epoch, _ evidence: SealedKeyEvidence, _ parsed: SealedHeader) throws {
         let document: SealingDocument
         do {
             document = try SealingDocument(parsing: evidence.document)
         } catch is SealingKeyError {
-            throw Self.refused("key_evidence.document is not a sealing-key document")
+            throw refused("key_evidence.document is not a sealing-key document")
         }
         guard let named = document.epochs.first(where: { $0.epochId == epoch.id }) else {
-            throw Self.mismatch("epoch is not named in key_evidence.document")
+            throw mismatch("epoch is not named in key_evidence.document")
         }
         guard named.resultSigningKey == epoch.resultSigningKey else {
-            throw Self.mismatch("epoch.result_signing_key is not key_evidence.document's")
+            throw mismatch("epoch.result_signing_key is not key_evidence.document's")
         }
         guard named.sealNotAfter == epoch.sealNotAfter, named.openNotAfter == epoch.openNotAfter else {
-            throw Self.mismatch("epoch times are not key_evidence.document's")
+            throw mismatch("epoch times are not key_evidence.document's")
         }
         let keys = named.keys.filter { $0.suite.isSame(as: parsed.suite.rawValue) && $0.keyId == parsed.keyId }
-        guard !keys.isEmpty else { throw Self.mismatch("the header's sealing key is not in the epoch") }
+        guard !keys.isEmpty else { throw mismatch("the header's sealing key is not in the epoch") }
         for key in keys {
             guard key.publicKey.count == parsed.suite.publicKey,
                   try SealedMessages.keyId(parsed.suite, key.publicKey) == parsed.keyId else {
-                throw Self.mismatch("the epoch's sealing key does not match its key_id")
+                throw mismatch("the epoch's sealing key does not match its key_id")
             }
         }
     }
 
-    private func checkState(_ view: SealedBatchView) throws {
+    private func checkState() throws {
+        let binding = try view().binding
         switch state {
         case .sealed:
             guard body != nil, receipt == nil, refusal == nil else {
@@ -335,7 +358,7 @@ extension SealedJobRecord {
             }
             guard let receipt else { return }
             do {
-                _ = try SealedReply.storedReceipt(view.binding, receipt)
+                _ = try SealedReply.storedReceipt(binding, receipt)
             } catch is SealedFormatError {
                 throw Self.refused("receipt does not verify")
             }
@@ -344,7 +367,7 @@ extension SealedJobRecord {
                 throw Self.refused("a refused job file must hold body and refusal, and no receipt")
             }
             do {
-                _ = try SealedReply.storedRefusal(view.binding, refusal)
+                _ = try SealedReply.storedRefusal(binding, refusal)
             } catch let error as SealedFormatError {
                 guard error.reason != "refusal_epoch" else { throw Self.mismatch("refusal names another epoch") }
                 throw Self.refused("refusal is not a valid signed refusal for this batch in its one spelling")
@@ -354,7 +377,7 @@ extension SealedJobRecord {
 }
 
 /// An object of a job file with its required and its other members, and no more.
-private struct SealedJobMembers {
+private struct SealedJobMembers: ContentNotShown {
     private let value: SealedValue
     private let what: String
 
@@ -405,7 +428,7 @@ private struct SealedJobMembers {
 }
 
 /// The members of an object as a job file has them: ASCII, compact, in the order given.
-private struct SealedMembers {
+private struct SealedMembers: ContentNotShown {
     private var out: [UInt8] = [UInt8(ascii: "{")]
 
     private mutating func begin(_ name: String) {

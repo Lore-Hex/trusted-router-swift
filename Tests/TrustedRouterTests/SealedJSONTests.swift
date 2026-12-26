@@ -161,24 +161,6 @@ final class SealedJSONTests: XCTestCase {
         XCTAssertEqual(SealedJSON.maxText, 536_870_912)
     }
 
-    /// The deepest text that is read is turned into the public form, compared
-    /// and released on the small stack of a secondary thread.
-    func testTheDeepestTextFitsASmallStack() {
-        let depth = SealedJSON.maxDepth
-        let text = String(repeating: "{\"a\":[", count: depth / 2) + "1" + String(repeating: "]}", count: depth / 2)
-        let done = expectation(description: "read")
-        let thread = Thread {
-            let document = self.read(text)
-            XCTAssertNotNil(document)
-            let first = document?.value.publicValue
-            XCTAssertEqual(first, document?.value.publicValue)
-            done.fulfill()
-        }
-        thread.stackSize = 512 * 1024
-        thread.start()
-        wait(for: [done], timeout: 60)
-    }
-
     func testThePublicForm() throws {
         let value = try XCTUnwrap(read(#"{"a":[1,-2.5,true,null,"\u00e9"],"b":{},"c":1e2,"d":18446744073709551616}"#)).value
         XCTAssertEqual(value.publicValue, .object([

@@ -55,7 +55,7 @@ final class SealedPoolTests: XCTestCase {
         return (world, try world.client(apiKey: entry["api_key_preimage"].text))
     }
 
-    private func gatewaysJob(_ entry: Vector) async throws {
+    private func gatewaysJob(_ entry: Vector) async throws -> String? {
         let (expect, count, id) = (entry["expect"], entry["count"].number, entry["batch_id"].text)
         let suite = entry["result_key"]["suite"].text
         let opens = suite == SealedVectors.x25519
@@ -142,14 +142,15 @@ final class SealedPoolTests: XCTestCase {
             XCTAssertEqual(read.headers["tr-sealed-enc"], entry["enc_b64"].text)
         }
         XCTAssertEqual(gateway.seen.count, 5)
+        return opens ? nil : SealedVectors.noXWing
     }
 
     func testThePoolJobsThatTheGatewayMadeAreSentFollowedAndRead() async throws {
         let seen = Seen<String>()
         try await runVectors("gateway/pool-job.json", sets: ["cases": { entry in
             seen.add(entry["name"].text)
-            try await self.gatewaysJob(entry)
-        }])
+            return try await self.gatewaysJob(entry)
+        }], leftOut: ["cases": ["1 pool-xwing-refused": SealedVectors.noXWing]])
         XCTAssertEqual(seen.all, ["pool-x25519-expired", "pool-xwing-refused"])
     }
 

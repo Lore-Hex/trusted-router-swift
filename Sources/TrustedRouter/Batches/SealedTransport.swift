@@ -12,7 +12,7 @@ import FoundationNetworking
 // no switch for that, so every answer says how often its request was sent.
 
 /// A request about an encrypted batch.
-struct SealedRequest: Sendable {
+struct SealedRequest: Sendable, ContentNotShown {
     var method = "GET"
     /// The path under the API host's root.
     var path: String
@@ -25,13 +25,13 @@ struct SealedRequest: Sendable {
     var limit = SealedJSON.maxText
 }
 
-struct SealedHTTPAnswer: Sendable {
+struct SealedHTTPAnswer: Sendable, ContentNotShown {
     let status: Int
     /// The server's hint, in seconds.
     let retryAfter: Double?
     /// The body, cut off after more than the request's `limit`.
     let body: [UInt8]
-    /// How often the system sent the request until this answer came.
+    /// How often the system sent the request until this answer came, or 1 where it did not say.
     var sendings = 1
 }
 
@@ -67,8 +67,16 @@ extension TrustedRouter {
         for (name, value) in sealedHeaders(request) {
             sent.setValue(value, forHTTPHeaderField: name)
         }
-        return try await SealedExchange.send(
-            sent, on: credentialFreeURLSession, limit: request.limit, reads: request.isAnonymous ? .only200 : .every)
+        guard request.isAnonymous else {
+            return try await SealedExchange.send(
+                sent, on: credentialFreeURLSession, limit: request.limit, reads: .every)
+        }
+        // A header field that the caller's session adds can tell who asks. So this has a session without any.
+        let configuration = credentialFreeURLSession.configuration
+        configuration.httpAdditionalHeaders = nil
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        return try await SealedExchange.send(sent, on: session, limit: request.limit, reads: .only200)
     }
 
     private func sealedHeaders(_ request: SealedRequest) -> [String: String] {
@@ -236,8 +244,11 @@ final class SealedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         completionHandler(nil)
     }
 
-    /// The server's certificate is judged by the system. Any other demand would
-    /// send the request again with a credential, so the demand is the answer.
+    /// The server's certificate is judged by the system. After any other demand
+    /// that it knows, the system would send the request once more, with a
+    /// credential or without one. So the request ends here, and only the status
+    /// of its answer is known. A demand for a bearer token is not one of these:
+    /// that answer comes with its body.
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void

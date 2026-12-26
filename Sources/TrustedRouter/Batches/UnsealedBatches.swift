@@ -59,9 +59,18 @@ extension Batches {
     /// These routes are at the root of the client's own host. An absolute
     /// address is never moved to another region, and has no telemetry.
     private func unsealed(_ method: String, _ rest: String, _ body: Data?) async throws -> [String: JSONValue] {
-        try await client.request(
+        let raw: Data = try await client.request(
             method: method, path: client.apiHostRoot + SealedCall.batchesPath + rest, body: body)
     }
+        // Not with JSONDecoder: it calls itself for each object and list in another one, and some
+        // hundred of them take more stack than a task has, which ends the process.
+        let text = raw.isEmpty ? SealedBytes.utf8("{}") : Array(raw)
+        guard SealedJSON.isUTF8(text), let read = SealedJSON.read(text, maxValues: text.count),
+              case .object(let batch) = read.value.publicValue else {
+            throw DecodingError.dataCorrupted(DecodingError.Context(
+                codingPath: [], debugDescription: "the answer is not a JSON object, or has more than 256 levels"))
+        }
+        return batch
 }
 
 extension BatchPool {

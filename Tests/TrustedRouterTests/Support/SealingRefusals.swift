@@ -47,3 +47,41 @@ func refused<T>(
         isRefusal(error, step, reason, name, ending: ending, file: file, line: line)
     }
 }
+
+#if canImport(CryptoKit)
+/// The checks of production on a shared case's own evidence (sealing-document.json), with the vectors' authority.
+struct VectorChecker: SealingKeyChecker {
+    static let file = SealedVectors.file("sealing-document.json")
+    static let now = Int64(file["now"].number)
+
+    let answer: [UInt8]
+    let pair: CustodyPair
+    let keySet: SealedValue
+    let custody: CustodyVerifier
+
+    /// A case holds what is not as in the valid one.
+    init(_ entry: Vector = file["valid"]) throws {
+        let given = { (name: String) in (entry.has(name) ? entry : Self.file["valid"])[name].utf8 }
+        answer = given("answer_json")
+        pair = CustodyPair(raw: given("custody_list_json"), bundle: given("custody_bundle_json"))
+        keySet = try XCTUnwrap(SealedJSON.read(Self.file["jwks_json"].utf8)).value
+        custody = CustodyVerifier(try SealedTrustRoot(parsing: Self.file["trusted_root_json"].utf8), isShipped: false)
+    }
+
+    func check(_ answer: [UInt8], now: Int64, suites: [SealedSuite]) async throws -> CheckedSealingKey {
+        try custody.check(answer, keySet: keySet, now: now, suites: suites, pairs: [pair, nil])
+    }
+
+    func deciding<Made>(_ key: CheckedSealingKey, _ held: (RememberCustodyList) throws -> Made) throws -> Made {
+        try custody.deciding(key, held)
+    }
+
+    /// This library's word for the refusal that a case expects. The file has Python's.
+    static func reason(_ expect: Vector) -> String {
+        let rule = expect["rule"].text
+        let own = ["answer_members": "invalid_envelope", "bundle_form": "invalid_custody_bundle",
+                   "list_form": "invalid_custody_list", "seal_window_margin": "seal_window"]
+        return own[rule] ?? (rule.hasPrefix("bundle_") ? "custody_signature_invalid" : expect["reason"].text)
+    }
+}
+#endif

@@ -457,6 +457,41 @@ final class SealedCreateFilesTests: XCTestCase {
         XCTAssertEqual(world.gateway.jobs.count, 1)
     }
 
+    /// The job that a create gives is the one that its file holds then. So a file that
+    /// goes to another name at the very end is an error here and not at the first use.
+    func testAJobFileThatIsMovedAwayAtTheVeryEndIsAnErrorOfTheCreate() async throws {
+        for isNew in [true, false] {
+            for other in [nil, "other.sealed.json"] {
+                let world = try await (isNew ? SealedWorld(self) : unanswered())
+                if let other { try await world.create(other) }
+                let folder = world.folder
+                let (file, body, kept) = (folder.file(main), folder.file(bodyFile), folder.file("kept.sealed.json"))
+                let otherFile = other.map(folder.file)
+                var calls = SealedFileCalls()
+                let replace = calls.replace
+                calls.replace = { from, to in
+                    defer {
+                        // The body goes last, over a private name.
+                        if from == body {
+                            rename(file, kept)
+                            if let otherFile { rename(otherFile, file) }
+                        }
+                    }
+                    return replace(from, to)
+                }
+                let (reason, text) = other == nil
+                    ? ("job_file_missing", "") : ("job_file_changed", "now holds another batch")
+                await fileError(reason, file, text) {
+                    try await (isNew ? world.create(files: calls) : world.resend(files: calls))
+                }
+                // Nothing is lost: the acceptance is in the file, wherever it went.
+                XCTAssertEqual(try world.stored("kept.sealed.json").state, .accepted)
+                XCTAssertFalse(folder.names.contains(bodyFile))
+                XCTAssertEqual(world.gateway.jobs.count, other == nil ? 1 : 2)
+            }
+        }
+    }
+
     func testABodyThatIsReplacedWhileItsJobIsAcceptedStays() async throws {
         // Other bytes, and the same bytes in another file.
         for isCopy in [false, true] {

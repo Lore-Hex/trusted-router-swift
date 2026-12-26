@@ -585,10 +585,10 @@ final class SealedReadingTests: XCTestCase {
         let world = try SealedWorld(self)
         let asked = SealedCounter()
         let begun = Seen<Task<Int, Error>>()
-        let gate = DispatchSemaphore(value: 0)
+        let hasBegun = Gate()
         let key = try KeptElsewhere { shared in
             asked.next()
-            await Task.detached { gate.wait() }.value
+            await hasBegun.wait()
             begun.all.first?.cancel()
             // It does not listen to the cancellation. Its late answer is dropped.
             await Task.detached { usleep(300_000) }.value
@@ -597,7 +597,7 @@ final class SealedReadingTests: XCTestCase {
         let (job, _) = try await world.given(ended: true, resultKey: key)
         let task = Task { try await self.all(job.results()).count }
         begun.add(task)
-        gate.signal()
+        hasBegun.open()
         let start = Date()
         await assertCancelled { try await task.value }
         XCTAssertLessThan(Date().timeIntervalSince(start), 0.29)

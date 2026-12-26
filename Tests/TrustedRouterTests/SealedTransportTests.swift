@@ -49,7 +49,11 @@ final class SealedTransportTests: XCTestCase {
         let client = try client(
             "http://127.0.0.1:\(server.port)/v1",
             headers: ["Authorization": "Bearer other", "X-API-Key": "other", "X-Unit": "1", "x-tr-client": "forged"]
-        ) { $0.httpAdditionalHeaders = ["Authorization": "Bearer session", "x-api-key": "session", "Cookie": "a=b"] }
+        ) {
+            $0.httpAdditionalHeaders = [
+                "Authorization": "Bearer session", "x-api-key": "session", "Cookie": "a=b", "X-Session": "2"
+            ]
+        }
         for request in [create, read, read] {
             let status = answer(try await client.sendSealed(request))?.status
             XCTAssertEqual(status, 200)
@@ -63,6 +67,7 @@ final class SealedTransportTests: XCTestCase {
             XCTAssertEqual(request.header("authorization"), "Bearer \(unitCaller)")
             for name in ["x-api-key", "cookie", "x-tr-client"] { XCTAssertNil(request.header(name), name) }
             XCTAssertEqual(request.header("x-unit"), "1")
+            XCTAssertEqual(request.header("x-session"), "2")
             XCTAssertEqual(request.header("x-trustedrouter-workspace"), "unit-group")
         }
         XCTAssertEqual(seen[0].body, create.body)
@@ -75,17 +80,25 @@ final class SealedTransportTests: XCTestCase {
     func testTheRequestForTheSealingKeyCarriesNothingOfTheClients() async throws {
         let server = try listening { _ in LoopbackServer.answer("200 OK", [], Array("{}".utf8)) }
         let client = try client(
-            "http://127.0.0.1:\(server.port)/v1", headers: ["X-Unit": "1", "Cookie": "a=b"]
-        ) { $0.httpAdditionalHeaders = ["Authorization": "Bearer session"] }
-        _ = try await client.sendSealed(anonymous)
-        let seen = try XCTUnwrap(server.requests.first)
-        XCTAssertEqual(seen.line, "GET /sealing-key HTTP/1.1")
-        XCTAssertEqual(seen.header("accept"), "application/json")
-        XCTAssertEqual(seen.header("accept-encoding"), "identity")
-        for name in ["authorization", "x-unit", "cookie", "x-api-key", "x-trustedrouter-workspace", "x-tr-client"] {
-            XCTAssertNil(seen.header(name), name)
+            "http://127.0.0.1:\(server.port)/v1", headers: ["X-Unit": "1", "Cookie": "a=b", "User-Agent": "unit"]
+        ) {
+            $0.httpAdditionalHeaders = [
+                "Authorization": "Bearer session", "X-Session": "2", "User-Agent": "unit", "Accept-Language": "de"
+            ]
         }
-        XCTAssertFalse(seen.head.contains(unitCaller))
+        // Before and after a request that carries all of it.
+        _ = try await client.sendSealed(anonymous)
+        _ = try await client.sendSealed(read)
+        _ = try await client.sendSealed(anonymous)
+        XCTAssertEqual(server.requests.count, 3)
+        for seen in [server.requests[0], server.requests[2]] {
+            XCTAssertEqual(seen.line, "GET /sealing-key HTTP/1.1")
+            let fields = seen.head.components(separatedBy: "\r\n").dropFirst().map { $0.lowercased() }.sorted()
+            XCTAssertEqual(fields, [
+                "accept-encoding: identity", "accept-language: en", "accept: application/json", "connection: keep-alive",
+                "host: 127.0.0.1:\(server.port)", "user-agent: \(TrustedRouter.userAgent.lowercased())"
+            ])
+        }
     }
 
     func testAURLThatHoldsUserInformationIsNotAsked() async throws {
@@ -154,25 +167,39 @@ final class SealedTransportTests: XCTestCase {
     }
 
     func testADemandForACredentialIsAnAnswerAndNothingIsSentAgain() async throws {
-        let server = try listening { _ in
-            LoopbackServer.answer("401 Unauthorized", ["WWW-Authenticate: Basic realm=\"unit\""], Array("{}".utf8))
+        let text = Array("{\"error\":{\"code\":\"invalid_api_key\"}}".utf8)
+        let demands = ["Basic realm=\"unit\"", "Digest realm=\"unit\", nonce=\"1\"", "Negotiate", "NTLM"]
+        for demand in demands.map({ [$0] }) + [demands, ["Bearer"]] {
+            let server = try listening { _ in
+                LoopbackServer.answer("401 Unauthorized", demand.map { "WWW-Authenticate: \($0)" }, text)
+            }
+            let client = try client(withACredentialFor: server)
+            for request in [create, read, anonymous] {
+                let received = answer(try await client.sendSealed(request))
+                XCTAssertEqual(received?.status, 401, "\(demand)")
+                XCTAssertEqual(received?.sendings, 1, "\(demand)")
+                // The gateway's own words come with a demand that the system does not know.
+                let isRead = demand == ["Bearer"] && !request.isAnonymous
+                XCTAssertEqual(received?.body, isRead ? text : [], "\(demand)")
+            }
+            XCTAssertEqual(server.requests.count, 3, "\(demand)")
+            XCTAssertFalse(server.requests.contains { $0.header("authorization")?.hasPrefix("Bearer") == false })
         }
+    }
+
+    /// What a session holds for this very place is not used either.
+    private func client(withACredentialFor server: LoopbackServer) throws -> TrustedRouter {
         let port = Int(server.port)
-        let client = try client("http://127.0.0.1:\(port)/v1") { configuration in
-            // What a session holds for this very place is not used either.
+        return try client("http://127.0.0.1:\(port)/v1") { configuration in
             let storage = URLCredentialStorage.shared
-            storage.setDefaultCredential(
-                URLCredential(user: "unit", password: "unit", persistence: .none),
-                for: URLProtectionSpace(
-                    host: "127.0.0.1", port: port, protocol: "http", realm: "unit",
-                    authenticationMethod: NSURLAuthenticationMethodHTTPBasic))
+            for method in [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest] {
+                storage.setDefaultCredential(
+                    URLCredential(user: "unit", password: "unit", persistence: .none),
+                    for: URLProtectionSpace(
+                        host: "127.0.0.1", port: port, protocol: "http", realm: "unit", authenticationMethod: method))
+            }
             configuration.urlCredentialStorage = storage
         }
-        for request in [create, read, anonymous] {
-            let status = answer(try await client.sendSealed(request))?.status
-            XCTAssertEqual(status, 401)
-        }
-        XCTAssertEqual(server.requests.count, 3)
     }
 
     /// What a session would do for the other demands (with the user's ticket for a network, say) is not asked for.

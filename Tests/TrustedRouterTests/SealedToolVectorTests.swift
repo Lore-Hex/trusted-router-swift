@@ -8,33 +8,11 @@ import XCTest
 final class SealedToolVectorTests: XCTestCase {
     private let tool = SealedVectors.file("tool.json")
 
-    /// The production checks on the vectors' own evidence, with their authority.
-    private struct VectorChecker: SealingKeyChecker {
-        let evidence = SealedVectors.file("sealing-document.json")
-        let custody: CustodyVerifier
-
-        init() throws {
-            custody = CustodyVerifier(try SealedTrustRoot(parsing: evidence["trusted_root_json"].utf8), isShipped: false)
-        }
-
-        func check(_ answer: [UInt8], now: Int64, suites: [SealedSuite]) async throws -> CheckedSealingKey {
-            let valid = evidence["valid"]
-            let pair = CustodyPair(raw: valid["custody_list_json"].utf8, bundle: valid["custody_bundle_json"].utf8)
-            return try custody.check(
-                answer, keySet: try XCTUnwrap(SealedJSON.read(evidence["jwks_json"].utf8)).value, now: now,
-                suites: suites, pairs: [pair, nil])
-        }
-
-        func deciding<Made>(_ key: CheckedSealingKey, _ held: (RememberCustodyList) throws -> Made) throws -> Made {
-            try custody.deciding(key, held)
-        }
-    }
-
     private func printed(_ entry: Vector) throws -> Vector {
         Vector(raw: try JSONSerialization.jsonObject(with: Data(entry["expect"]["stdout"].utf8)), path: "stdout")
     }
 
-    private func run(create entry: Vector) async throws {
+    private func run(create entry: Vector) async throws -> String? {
         let (expect, printed) = (entry["expect"], try printed(entry))
         let world = try SealedWorld(self)
         let args = (entry["args"].raw as? [String]) ?? []
@@ -46,11 +24,11 @@ final class SealedToolVectorTests: XCTestCase {
             try world.folder.write(name, expect["job_file_json"].text)
             guard entry["result_suite"].text == SealedVectors.x25519 else {
                 await refused("xwing_unavailable") { try await world.batches().open(world.folder.file(name)) }
-                return
+                return SealedVectors.noXWing
             }
             let job = try await world.batches().open(world.folder.file(name))
             XCTAssertEqual([job.id, job.suite], [printed["batch_id"].text, SealedVectors.xwing])
-            return
+            return SealedVectors.noXWing
         }
         // The library seals the very bytes of each line, and draws what the vector says.
         let lines = entry["requests_jsonl"].text.split(whereSeparator: \.isNewline).map(String.init)
@@ -62,14 +40,13 @@ final class SealedToolVectorTests: XCTestCase {
         let drawn = entry["randomness"]
         let (sealId, seed, ephemeral) = (drawn["seal_id_hex"].hex, drawn["result_seed_hex"].hex, drawn["ikm_e_hex"].hex)
         let checker = try VectorChecker()
-        world.time.unix = Int64(checker.evidence["now"].number)
+        world.time.unix = VectorChecker.now
         world.checker = checker
         var machine = world.machine()
         machine.draws = SealedDraws(sealId: { sealId }, resultSeed: { seed }, sender: { recipient, info in
             try SealedSender(recipient: recipient, info: info, ephemeralSeedForTests: ephemeral)
         })
-        let answer = checker.evidence["valid"]["answer_json"].utf8
-        world.gateway.nextKey { _ in StandInAnswer(200, answer) }
+        world.gateway.nextKey { _ in StandInAnswer(200, checker.answer) }
         world.gateway.nextCreate(unknownSeal)
         let client = try world.client(apiKey: entry["api_key"].text)
         let batches = Batches(client, leavingProductionTrustForTests: machine)
@@ -87,6 +64,7 @@ final class SealedToolVectorTests: XCTestCase {
         XCTAssertEqual([job.id, job.suite, job.resultSuite],
                        [printed["batch_id"].text, printed["suite"].text, printed["result_suite"].text])
         XCTAssertEqual(requests.count, printed["count"].number)
+        return nil
     }
 
     private func opened(_ set: Vector) async throws -> (SealedWorld, SealedBatchJob) {
@@ -136,9 +114,12 @@ final class SealedToolVectorTests: XCTestCase {
     func testEveryCaseOfTheTool() async throws {
         try await runVectors("tool.json", sets: [
             "create_dry_run": { try await self.run(create: $0) },
-            "results.cases": { try await self.run(results: $0) },
-            "verify.cases": { try await self.run(verify: $0) }
-        ])
+            "results.cases": runsWhole { try await self.run(results: $0) },
+            "verify.cases": runsWhole { try await self.run(verify: $0) }
+        ], leftOut: ["create_dry_run": [
+            "0 create_dry_run_xwing": SealedVectors.noXWing,
+            "2 create_dry_run_xwing_with_an_x25519_result_key": SealedVectors.noXWing
+        ]])
         XCTAssertEqual(tool["create_dry_run"].entries.filter { $0["suite"].text == SealedVectors.x25519 }.count, 3)
     }
 }

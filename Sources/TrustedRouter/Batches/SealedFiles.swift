@@ -429,7 +429,7 @@ struct SealedFiles: Sendable {
 
     // MARK: - Reading
 
-    enum Reading: Sendable {
+    enum Reading: Sendable, ContentNotShown {
         case read([UInt8], SealedFileInfo)
         case missing
         case tooLarge

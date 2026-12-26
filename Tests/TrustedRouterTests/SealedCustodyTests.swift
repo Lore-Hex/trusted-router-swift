@@ -160,17 +160,13 @@ final class SealedCustodyTests: XCTestCase {
     // MARK: - The shared vectors
 
     func testTheSharedKeyChecks() async throws {
-        let file = SealedVectors.file("sealing-document.json")
-        let root = try SealedTrustRoot(parsing: file["trusted_root_json"].utf8)
-        let keySet = SealedJSON.read(file["jwks_json"].utf8)!.value
         var seen = Set<String>()
-        try await runVectors("sealing-document.json", sets: ["cases": { entry in
-            let given = { (name: String) in (entry.has(name) ? entry : file["valid"])[name].utf8 }
-            let pair = CustodyPair(raw: given("custody_list_json"), bundle: given("custody_bundle_json"))
+        try await runVectors("sealing-document.json", sets: ["cases": runsWhole { entry in
+            let checker = try VectorChecker(entry)
             let run = {
-                try CustodyVerifier(root, isShipped: false).check(
-                    given("answer_json"), keySet: keySet, now: Int64(file["now"].number), suites: [.x25519],
-                    pairs: [pair, nil])
+                try checker.custody.check(
+                    checker.answer, keySet: checker.keySet, now: VectorChecker.now, suites: [.x25519],
+                    pairs: [checker.pair, nil])
             }
             let expect = entry["expect"]
             let name = entry["variant"].text
@@ -180,15 +176,11 @@ final class SealedCustodyTests: XCTestCase {
                 XCTAssertEqual(key.imageDigest, expect["image_digest"].text, name)
                 XCTAssertEqual(key.freshness.list.issuedAt, Int64(expect["list_issued_at"].number), name)
                 XCTAssertEqual(
-                    try CustodyBundle(parsing: pair.bundle).logTime, Int64(expect["integrated_time"].number), name)
+                    try CustodyBundle(parsing: checker.pair.bundle).logTime, Int64(expect["integrated_time"].number), name)
                 return
             }
-            // Python's names for the same refusals.
             let rule = expect["rule"].text
             seen.insert(rule)
-            let reason = rule == "answer_members" ? "invalid_envelope" : rule == "bundle_form" ? "invalid_custody_bundle"
-                : rule.hasPrefix("bundle_") ? "custody_signature_invalid" : rule == "list_form" ? "invalid_custody_list"
-                : rule == "seal_window_margin" ? "seal_window" : expect["reason"].text
             // Which rule of the proof refused, where that is what the case is about.
             let proof = [
                 "bundle_identity": "it was signed by something other than the workflow for custody lists",
@@ -198,7 +190,7 @@ final class SealedCustodyTests: XCTestCase {
                 "bundle_signature": "it names the digest of another list",
                 "bundle_log_entry": "the log did not sign the time of its entry"
             ][rule]
-            refused(expect["check"].number, reason, name, ending: proof, run)
+            refused(expect["check"].number, VectorChecker.reason(expect), name, ending: proof, run)
         }])
         XCTAssertGreaterThan(seen.count, 30)
     }

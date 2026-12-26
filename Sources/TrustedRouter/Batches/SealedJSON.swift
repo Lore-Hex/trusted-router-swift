@@ -16,7 +16,7 @@ import Foundation
 /// surrogate pair stands as the three bytes of its code point, which no valid
 /// UTF-8 holds. Two strings are the same when their bytes are. Swift's `String`
 /// would also call two spellings of one accented letter the same.
-struct SealedText: Sendable, Hashable {
+struct SealedText: Sendable, Hashable, ContentNotShown {
     let bytes: ArraySlice<UInt8>
 
     init(_ bytes: ArraySlice<UInt8>) {
@@ -82,8 +82,8 @@ struct SealedMember: Sendable {
     let value: SealedNode
 }
 
-/// One value of a JSON text.
-struct SealedValue: Sendable {
+/// One value of a JSON text. It holds the whole text, so nothing of it is shown.
+struct SealedValue: Sendable, ContentNotShown {
     fileprivate let text: [UInt8]
     fileprivate let node: SealedNode
 
@@ -157,12 +157,78 @@ struct SealedValue: Sendable {
         member(name).map { text[$0.place.range] }
     }
 
+    /// What stands at each place of a value, from its beginning to its end.
+    private enum Place {
+        case begins(isObject: Bool, count: Int)
+        /// The name of the member whose value comes next.
+        case name(SealedText)
+        /// Anything but an object or a list.
+        case single(SealedNode)
+        case ends(isObject: Bool)
+    }
+
+    /// Goes through this value and everything in it. The objects and lists around
+    /// a place are a list of their own and not calls within calls: 256 of those
+    /// can take more stack than a thread has, which ends the process.
+    private func walk(sorted: Bool = false, _ visit: (Place) -> Void) {
+        var around: [SealedWalk] = []
+        var next = node
+        while true {
+            if let begun = SealedWalk(next, text: text, sorted: sorted) {
+                visit(.begins(isObject: begun.isObject, count: begun.count))
+                around.append(begun)
+            } else {
+                visit(.single(next))
+            }
+            // The next value is in the innermost of them that is not over yet.
+            while true {
+                guard let last = around.indices.last else { return }
+                if let (name, value) = around[last].next(text) {
+                    if let name { visit(.name(name)) }
+                    next = value
+                    break
+                }
+                visit(.ends(isObject: around[last].isObject))
+                around.removeLast()
+            }
+        }
+    }
+
     /// The form of JSON that the signatures of The Update Framework cover:
     /// members in the order of their names, no space, whole numbers only, and in
-    /// a string nothing but `"` and `\` as an escape. False for a number of another kind.
-    func canonical(to out: inout [UInt8]) -> Bool {
-        switch node {
-        case .null: out += Array("null".utf8)
+    /// a string nothing but `"` and `\` as an escape. Nil for a number of another kind.
+    func canonical() -> [UInt8]? {
+        var out: [UInt8] = []
+        var isPlain = true
+        var isAfterValue = false
+        func comma() {
+            if isAfterValue { out.append(UInt8(ascii: ",")) }
+        }
+        walk(sorted: true) { place in
+            switch place {
+            case .begins(let isObject, _):
+                comma()
+                out.append(isObject ? UInt8(ascii: "{") : UInt8(ascii: "["))
+                isAfterValue = false
+            case .name(let name):
+                comma()
+                Self.canonical(name, to: &out)
+                out.append(UInt8(ascii: ":"))
+                isAfterValue = false
+            case .single(let node):
+                comma()
+                isPlain = canonical(node, to: &out) && isPlain
+                isAfterValue = true
+            case .ends(let isObject):
+                out.append(isObject ? UInt8(ascii: "}") : UInt8(ascii: "]"))
+                isAfterValue = true
+            }
+        }
+        return isPlain ? out : nil
+    }
+
+    private func canonical(_ single: SealedNode, to out: inout [UInt8]) -> Bool {
+        switch single {
         case .bool(let value): out += Array((value ? "true" : "false").utf8)
         case .number(let place):
             let spelled = text[place.range]
@@ -173,24 +239,7 @@ struct SealedValue: Sendable {
             out += spelled
         case .string(let place, let escaped):
             Self.canonical(SealedJSON.string(text, place, escaped: escaped), to: &out)
-        case .list(let items):
-            out.append(UInt8(ascii: "["))
-            for (place, item) in items.enumerated() {
-                if place > 0 { out.append(UInt8(ascii: ",")) }
-                guard SealedValue(text: text, node: item).canonical(to: &out) else { return false }
-            }
-            out.append(UInt8(ascii: "]"))
-        case .object(let members):
-            let named = members.map { (SealedJSON.string(text, $0.name, escaped: $0.escaped), $0.value) }
-                .sorted { $0.0.bytes.lexicographicallyPrecedes($1.0.bytes) }
-            out.append(UInt8(ascii: "{"))
-            for (place, member) in named.enumerated() {
-                if place > 0 { out.append(UInt8(ascii: ",")) }
-                Self.canonical(member.0, to: &out)
-                out.append(UInt8(ascii: ":"))
-                guard SealedValue(text: text, node: member.1).canonical(to: &out) else { return false }
-            }
-            out.append(UInt8(ascii: "}"))
+        case .null, .list, .object: out += Array("null".utf8) // No object and no list is single.
         }
         return true
     }
@@ -212,31 +261,105 @@ struct SealedValue: Sendable {
     }
 
     /// This value in the library's public form, as `JSONDecoder` gives it: a
-    /// number whose value is whole is an integer, however it was spelled.
+    /// number whose value is whole is an integer, however it was spelled. Of
+    /// names that Swift's `String` calls equal the last counts, as of equal ones.
     var publicValue: JSONValue {
-        switch node {
-        case .null: return .null
+        var form = SealedPublicForm()
+        walk { place in
+            switch place {
+            case .begins(let isObject, let count): form.begin(isObject: isObject, count: count)
+            case .name(let name): form.name(name.string)
+            case .single(let node): form.take(publicValue(node))
+            case .ends: form.end()
+            }
+        }
+        return form.whole
+    }
+
+    private func publicValue(_ single: SealedNode) -> JSONValue {
+        switch single {
         case .bool(let value): return .bool(value)
         case .number(let place):
             let spelled = SealedBytes.string(text[place.range])
             let value = Double(spelled) ?? 0
             return (Int(spelled) ?? Int(exactly: value)).map { .integer($0) } ?? .number(value)
-        case .string: return .string(string?.string ?? "")
-        case .list(let items):
-            return .array(items.map { SealedValue(text: text, node: $0).publicValue })
-        case .object(let members):
-            var object: [String: JSONValue] = [:]
-            for member in members {
-                let name = SealedJSON.string(text, member.name, escaped: member.escaped)
-                object[name.string] = SealedValue(text: text, node: member.value).publicValue
-            }
-            return .object(object)
+        case .string(let place, let escaped): return .string(SealedJSON.string(text, place, escaped: escaped).string)
+        case .null, .list, .object: return .null // No object and no list is single.
         }
     }
 }
 
+/// An object or a list, and how far one has gone through it.
+private struct SealedWalk {
+    let isObject: Bool
+    let count: Int
+    private let items: [SealedNode]
+    private let members: [SealedMember]
+    private var place = 0
+
+    /// Nil for a value that is neither.
+    init?(_ node: SealedNode, text: [UInt8], sorted: Bool) {
+        switch node {
+        case .list(let items): (isObject, count, self.items, members) = (false, items.count, items, [])
+        case .object(let given):
+            (isObject, count, items) = (true, given.count, [])
+            members = !sorted ? given : given.map { ($0, SealedJSON.string(text, $0.name, escaped: $0.escaped)) }
+                .sorted { $0.1.bytes.lexicographicallyPrecedes($1.1.bytes) }.map { $0.0 }
+        default: return nil
+        }
+    }
+
+    mutating func next(_ text: [UInt8]) -> (name: SealedText?, value: SealedNode)? {
+        guard place < count else { return nil }
+        defer { place += 1 }
+        guard isObject else { return (nil, items[place]) }
+        let member = members[place]
+        return (SealedJSON.string(text, member.name, escaped: member.escaped), member.value)
+    }
+}
+
+/// Puts the public form of a value together, place by place.
+private struct SealedPublicForm: ContentNotShown {
+    /// An object or a list that is not over yet.
+    private struct Begun {
+        let isObject: Bool
+        /// The name of the member whose value comes next.
+        var name = ""
+        var list: [JSONValue] = []
+        var object: [String: JSONValue] = [:]
+    }
+
+    private(set) var whole = JSONValue.null
+    private var around: [Begun] = []
+
+    mutating func begin(isObject: Bool, count: Int) {
+        var begun = Begun(isObject: isObject)
+        if !isObject { begun.list.reserveCapacity(count) }
+        around.append(begun)
+    }
+
+    mutating func name(_ name: String) {
+        guard let last = around.indices.last else { return }
+        around[last].name = name
+    }
+
+    mutating func take(_ value: JSONValue) {
+        guard let last = around.indices.last else { return whole = value }
+        if around[last].isObject {
+            around[last].object[around[last].name] = value
+        } else {
+            around[last].list.append(value)
+        }
+    }
+
+    mutating func end() {
+        guard let ended = around.popLast() else { return }
+        take(ended.isObject ? .object(ended.object) : .array(ended.list))
+    }
+}
+
 /// A JSON text that was read.
-struct SealedDocument: Sendable {
+struct SealedDocument: Sendable, ContentNotShown {
     let value: SealedValue
     /// An object, at any depth, gives a member twice (names after their escapes).
     let repeatsAName: Bool
@@ -440,7 +563,7 @@ private struct SealedOpenValue {
 
 // The open objects and lists are a list of their own and not calls within
 // calls, so the depth of a text takes no stack.
-private struct SealedJSONReader {
+private struct SealedJSONReader: ContentNotShown {
     let text: [UInt8]
     var valuesLeft: Int
     var repeatsAName = false

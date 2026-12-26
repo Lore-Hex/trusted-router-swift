@@ -133,7 +133,7 @@ struct SealedField: Sendable {
     }
 
     static func items(_ name: String) -> SealedField {
-        string(name) { bytes, _ in _ = try SealedForm.keptItems(bytes) }
+        string(name) { bytes, _ in try SealedForm.keptItems(bytes) { _ in } }
     }
 
     static func object(_ name: String, _ members: [SealedField]) -> SealedField {
@@ -243,8 +243,9 @@ struct SealedSchema: Sendable {
                 guard runs.insert(try entry.checkedString("run")).inserted else {
                     throw SealedFormatError.invalidValue("kept names a run twice")
                 }
-                let items = SealedBytes.utf8(try entry.checkedString("items"))
-                guard let first = try SealedForm.keptItems(items[...]).first?.lowerBound, first > previous else {
+                var first: Int64?
+                try SealedForm.keptItems(entry["items"]?.string?.bytes ?? []) { first = first ?? $0.lowerBound }
+                guard let first, first > previous else {
                     throw SealedFormatError.invalidValue("kept is not in the order of each first index")
                 }
                 previous = first

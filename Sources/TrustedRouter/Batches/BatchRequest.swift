@@ -13,7 +13,7 @@ public struct BatchRequest: Sendable, CustomStringConvertible, CustomDebugString
     let item: Item
 
     /// The request as a batch holds it: `{"custom_id":..,"body":{..}}`.
-    enum Item: Sendable {
+    enum Item: Sendable, ContentNotShown {
         case json([UInt8])
         case refused(Refusal)
     }
@@ -86,9 +86,10 @@ extension Optional: OptionalValue {
 /// of their names.
 ///
 /// `JSONSerialization` ends the process for a value that it does not know, and
-/// so would a deep nesting for any writer that calls itself. So each value is
-/// looked at here before it is written, and the depth and the length have limits.
-struct BatchJSON {
+/// so does a deep value for a writer that calls itself, once the thread's stack
+/// is full. So each value is looked at here before it is written, the depth and
+/// the length have limits, and what is open is kept in a list.
+struct BatchJSON: ContentNotShown {
     /// What a whole create may have, sealed or not.
     static let limit = SealedLimits.body
 
@@ -100,7 +101,7 @@ struct BatchJSON {
             json.add("{\"custom_id\":")
             json.write(customId)
             json.add(",\"body\":")
-            try json.write(members: body, depth: 1)
+            try json.write(body, depth: 1)
             json.add("}")
             guard json.out.count <= limit else { throw BatchRequest.Refusal.tooLong }
             return .json(json.out)
@@ -125,20 +126,77 @@ struct BatchJSON {
         add("]")
     }
 
-    /// `depth` is the number of objects and lists around the value.
-    private mutating func write(_ value: Any, depth: Int) throws {
-        guard out.count <= Self.limit else { throw BatchRequest.Refusal.tooLong }
+    /// An object or a list that is not written to its end yet.
+    private struct Open {
+        /// The names of an object's members. A list has none.
+        let names: [String]?
+        let values: [Any]
+        var place = 0
+
+        init(_ list: [Any]) {
+            (names, values) = (nil, list)
+        }
+
+        init(_ members: [String: Any]) {
+            let sorted = members.sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
+            (names, values) = (sorted.map(\.key), sorted.map(\.value))
+        }
+    }
+
+    /// Writes a value and everything in it. `depth` is the number of objects and lists around it.
+    private mutating func write(_ whole: Any, depth: Int) throws {
+        var open: [Open] = []
+        var next = whole
+        while true {
+            guard out.count <= Self.limit else { throw BatchRequest.Refusal.tooLong }
+            if let begun = try begin(next) {
+                guard depth + open.count < SealedJSON.maxDepth else { throw BatchRequest.Refusal.tooDeep }
+                add(begun.names == nil ? "[" : "{")
+                open.append(begun)
+            }
+            // The next value is in the innermost of them that is not over yet.
+            while true {
+                guard let last = open.indices.last else { return }
+                let (inner, place) = (open[last], open[last].place)
+                if place < inner.values.count {
+                    if place > 0 { add(",") }
+                    if let names = inner.names {
+                        write(names[place])
+                        add(":")
+                    }
+                    next = inner.values[place]
+                    open[last].place += 1
+                    break
+                }
+                add(inner.names == nil ? "]" : "}")
+                open.removeLast()
+            }
+        }
+    }
+
+    /// Writes a value that is no object and no list. One of these it gives back.
+    private mutating func begin(_ given: Any) throws -> Open? {
         // An optional passes as what it holds, and one of Foundation's numbers
         // as several of Swift's (1 as true, for one). So these two come first.
-        if let optional = value as? any OptionalValue {
-            guard let held = optional.held else { return add("null") }
-            return try write(held, depth: depth)
+        var value = given
+        while let optional = value as? any OptionalValue {
+            guard let held = optional.held else {
+                add("null")
+                return nil
+            }
+            value = held
         }
         // These two are asked for by the type. A cast to a class of Foundation first
         // makes the value one of Foundation's, and on Linux that takes a list with
         // everything in it, once more at each level.
-        guard !(type(of: value) is NSNumber.Type) else { return try write(number: value) }
-        guard !(type(of: value) is NSNull.Type) else { return add("null") }
+        if type(of: value) is NSNumber.Type {
+            try write(number: value)
+            return nil
+        }
+        if type(of: value) is NSNull.Type {
+            add("null")
+            return nil
+        }
         switch value {
         case let text as String: write(text)
         case let text as Substring: write(String(text))
@@ -148,46 +206,25 @@ struct BatchJSON {
         case let number as Float: try write(number.isFinite, number.description)
         case let number as CGFloat: try write(number.isFinite, Double(number).description)
         case let number as Decimal: try write(number.isFinite, number.description)
-        case let value as JSONValue: try write(value, depth: depth)
-        case let members as [String: Any]: try write(members: members, depth: depth)
-        case let list as [Any]: try write(list: list, depth: depth)
+        case let value as JSONValue: return try begin(json: value)
+        case let members as [String: Any]: return Open(members)
+        case let list as [Any]: return Open(list)
         default: throw BatchRequest.Refusal.notJSON
         }
+        return nil
     }
 
-    private mutating func write(_ value: JSONValue, depth: Int) throws {
+    private mutating func begin(json value: JSONValue) throws -> Open? {
         switch value {
         case .null: add("null")
         case .bool(let flag): add(flag ? "true" : "false")
         case .integer(let number): add(String(number))
         case .number(let number): try write(number.isFinite, number.description)
         case .string(let text): write(text)
-        case .array(let list): try write(list: list, depth: depth)
-        case .object(let members): try write(members: members, depth: depth)
+        case .array(let list): return Open(list)
+        case .object(let members): return Open(members)
         }
-    }
-
-    private mutating func write(members: [String: Any], depth: Int) throws {
-        guard depth < SealedJSON.maxDepth else { throw BatchRequest.Refusal.tooDeep }
-        add("{")
-        let sorted = members.sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
-        for (place, member) in sorted.enumerated() {
-            if place > 0 { add(",") }
-            write(member.key)
-            add(":")
-            try write(member.value, depth: depth + 1)
-        }
-        add("}")
-    }
-
-    private mutating func write(list: [Any], depth: Int) throws {
-        guard depth < SealedJSON.maxDepth else { throw BatchRequest.Refusal.tooDeep }
-        add("[")
-        for (place, value) in list.enumerated() {
-            if place > 0 { add(",") }
-            try write(value, depth: depth + 1)
-        }
-        add("]")
+        return nil
     }
 
     /// A whole number is written without its ".0", as JSONSerialization does.

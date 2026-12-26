@@ -129,8 +129,9 @@ enum SealedAttestation {
             throw refuse("invalid_audience", "the audience must be \(SealingWorkload.audience)")
         }
         let time = SealedStep(2, "invalid_token_time")
+        let exp = try time.integer(payload["exp"], "exp")
         let times = SealingTokenTimes(
-            iat: try time.integer(payload["iat"], "iat"), exp: try time.integer(payload["exp"], "exp"),
+            iat: try time.integer(payload["iat"], "iat"), exp: exp,
             nbf: try payload["nbf"].map { try time.integer($0, "nbf") })
         try times.check(now)
         guard let nonce = single(payload["eat_nonce"])?.string,

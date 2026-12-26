@@ -105,7 +105,8 @@ public final class SealedCryptoUnavailableError: SealedBatchError, @unchecked Se
 
     static func xwing() -> SealedCryptoUnavailableError {
         SealedCryptoUnavailableError(
-            message: "The X-Wing suite needs ML-KEM-768, which this library does not have.",
+            message: "the X-Wing suite needs ML-KEM-768, which this version of the library does not carry; the X25519 "
+                + "suite works here, and the Python and Go clients open an X-Wing job",
             reason: "xwing_unavailable")
     }
 }

@@ -108,7 +108,7 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
         let record = try await call.create(place, SealedNewBatch(
             endpoint: endpoint, model: model, requests: requests, pool: pool, keepCustomIds: keepCustomIds,
             replaces: try old.map { try SealedPlace(ofJob: $0, whole: $1) }))
-        return try job(place, record, resultKey)
+        return try job(place, of: record.batchId, resultKey)
     }
 
     /// Sends the stored body of a batch again, byte for byte, when the outcome of
@@ -130,7 +130,7 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
         try SealedCrypto.requirePlatform()
         let call = try self.call(timeout: timeout, resultKey)
         let place = try SealedPlace(ofJob: jobFile, whole: try SealedPlace.whole(jobFile))
-        return try job(place, try await call.resend(place), resultKey)
+        return try job(place, of: try await call.resend(place).batchId, resultKey)
     }
 
     /// Opens a job file, which is checked to hold together. Nothing is sent.
@@ -143,13 +143,15 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     public func open(_ jobFile: String, resultKey: (any ExternalResultKey)? = nil) async throws -> SealedBatchJob {
         try SealedCrypto.requirePlatform()
         let place = try SealedPlace(ofJob: jobFile, whole: try SealedPlace.whole(jobFile))
-        return try job(place, try machine.files.readJobFile(place), resultKey)
+        return try job(place, of: nil, resultKey)
     }
 
     private func job(
-        _ place: SealedPlace, _ record: SealedJobRecord, _ resultKey: (any ExternalResultKey)?
+    /// The job as its file has it now. With `batchId` the file must still hold that batch.
+        _ place: SealedPlace, of batchId: String?, _ resultKey: (any ExternalResultKey)?
     ) throws -> SealedBatchJob {
-        try SealedBatchJob(record, place, machine.files) { try call(timeout: $0, resultKey) }
+        let record = try machine.files.readJobFile(place, expected: batchId)
+        return try SealedBatchJob(record, place, machine.files) { try call(timeout: $0, resultKey) }
     }
 
     private func call(timeout: TimeInterval, _ resultKey: (any ExternalResultKey)?) throws -> SealedCall {

@@ -128,4 +128,41 @@ final class UnsealedBatchTests: XCTestCase {
         }
         XCTAssertEqual(seen.all.count, 3)
     }
+
+    /// The task that reads it has a small stack, and an answer that filled it would end the process.
+    func testAnAnswerWithManyLevelsIsReadOrIsAnErrorAndEndsNothing() async throws {
+        for (opening, closing) in [("[", "]"), ("{\"a\":", "}"), ("[{\"a\":", "}]")] {
+            let levels = opening.count == 6 ? 2 : 1
+            for (depth, isRead) in [(254, true), (256, false), (400, false), (100_000, false)] {
+                let text = "{\"results\":" + String(repeating: opening, count: depth / levels) + "1"
+                    + String(repeating: closing, count: depth / levels) + "}"
+                let (client, _) = try client([{ _ in StandInAnswer(200, Array(text.utf8)) }])
+                do {
+                    let read = try await client.batches.retrieveUnsealed(id)
+                    XCTAssertEqual(read.count, 1)
+                    XCTAssertTrue(isRead, "\(opening) \(depth)")
+                } catch is DecodingError {
+                    XCTAssertFalse(isRead, "\(opening) \(depth)")
+                }
+            }
+        }
+    }
+
+    func testAnAnswerThatIsNoJSONObjectIsAnError() async throws {
+        for text in ["null", "[]", "\"accepted\"", "accepted", "{", "{}{}"] {
+            let (client, seen) = try client([{ _ in StandInAnswer(200, Array(text.utf8)) }])
+            do {
+                _ = try await client.batches.createUnsealed(
+                    endpoint: "/v1/chat/completions", model: "unit/model", requests: orders)
+                XCTFail("made: \(text)")
+            } catch let DecodingError.dataCorrupted(context) {
+                XCTAssertEqual(context.debugDescription, "the answer is not a JSON object, or has more than 256 levels")
+            }
+            XCTAssertEqual(seen.all.count, 1)
+        }
+        // An answer without a body is an empty object, as for every call of the client.
+        let (client, _) = try client([{ _ in StandInAnswer(200) }])
+        let read = try await client.batches.retrieveUnsealed(id)
+        XCTAssertEqual(read, [:])
+    }
 }

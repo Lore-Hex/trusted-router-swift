@@ -45,46 +45,72 @@ final class SealedVectorTests: XCTestCase {
     func testAnswers() async throws { try await run("answers.json") }
     func testSpelling() async throws { try await run("spelling.json") }
 
-    private typealias Runner = (Vector) async throws -> Void
-
     private func run(_ file: String) async throws {
-        try await runVectors(file, sets: try XCTUnwrap(runners[file]))
+        try await runVectors(file, sets: try XCTUnwrap(runners[file]), leftOut: Self.leftOut[file] ?? [:])
     }
 
-    private var runners: [String: [String: Runner]] {
+    private var runners: [String: [String: VectorRunner]] {
         [
             "epochs.json": ["epochs": { try self.epoch($0) }],
-            "header-and-id.json": ["cases": { try self.header($0) }, "refused_inputs": { self.refusedHeader($0) }],
+            "header-and-id.json": [
+                "cases": runsWhole { try self.header($0) }, "refused_inputs": runsWhole { self.refusedHeader($0) }
+            ],
             "sealing.json": [
                 "cases": { try self.sealing($0) }, "bodies_that_are_refused": { try self.refusedBody($0) }
             ],
             "receipt-refusal-detail.json": [
                 "cases": { entry in
                     try self.receiptsAndRefusals(entry)
-                    try await self.validationDetail(entry)
+                    return try await self.validationDetail(entry)
                 },
-                "detail_plaintexts": { try self.detailPlaintext($0) },
+                "detail_plaintexts": runsWhole { try self.detailPlaintext($0) },
                 "answers_as_received": { try await self.answerAsReceived($0) },
                 "replies_as_received": { try await self.answerAsReceived($0) }
             ],
             "answers.json": [
                 "cases": { entry in
                     try self.answerMessages(entry)
-                    try await self.finishedJob(entry)
                     try self.readsOfFinishedJob(entry)
+                    return try await self.finishedJob(entry)
                 },
-                "run_names": { try self.runName($0) },
-                "reads_as_received": { try self.readAsReceived($0) },
-                "partial_read.expect.opened": { try await self.partialReadOpened($0) },
-                "partial_read.expect.reported": { try self.partialReadReported($0) }
+                "run_names": runsWhole { try self.runName($0) },
+                "reads_as_received": runsWhole { try self.readAsReceived($0) },
+                "partial_read.expect.opened": runsWhole { try await self.partialReadOpened($0) },
+                "partial_read.expect.reported": runsWhole { try self.partialReadReported($0) }
             ],
             "spelling.json": ["objects": { try self.spelling($0) }]
         ]
     }
 
+    /// The cases of which this library leaves something out, as the runners say it too.
+    private static let leftOut: [String: [String: [String: String]]] = {
+        let noXWing = { (ids: [String]) in Dictionary(uniqueKeysWithValues: ids.map { ($0, SealedVectors.noXWing) }) }
+        return [
+            // The rest of a case is run: its header, its ids and its signatures.
+            "epochs.json": ["epochs": noXWing(["0 epoch", "1 other-epoch"])],
+            "sealing.json": [
+                "cases": noXWing(["1 managed-xwing", "3 pool-xwing", "4 managed-xwing-result-x25519"]),
+                "bodies_that_are_refused": noXWing([
+                    "11 result_key_xwing_mlkem_not_reduced", "12 result_key_xwing_x25519_half_of_small_order"
+                ])
+            ],
+            "receipt-refusal-detail.json": [
+                "cases": noXWing(["1 managed-xwing", "3 pool-xwing"]),
+                "answers_as_received": noXWing([
+                    "39 400_with_another_member", "43 400_with_an_escape_in_a_member_name",
+                    "44 400_in_its_one_spelling", "45 400_in_another_order", "46 400_sig_given_twice_last_right"
+                ])
+            ],
+            "answers.json": ["cases": noXWing(["1 managed-xwing", "3 pool-xwing"])],
+            "spelling.json": ["objects": Dictionary(uniqueKeysWithValues: [
+                "2 stored receipt", "5 manifest, v 2", "6 stored answer", "9 deletion marker"
+            ].map { ($0, SealedVectors.gatewaysOwn) })]
+        ]
+    }()
+
     // MARK: - Epochs, headers and ids
 
-    private func epoch(_ epoch: Vector) throws {
+    private func epoch(_ epoch: Vector) throws -> String? {
         let record = epoch["record"]
         let encoded = SealedBytes.labelled("epoch", [
             SealedBytes.u64(record["version"].number), record["epoch_id"].hex,
@@ -106,6 +132,7 @@ final class SealedVectorTests: XCTestCase {
             XCTAssertEqual(
                 try SealedRecipient.publicHalf(suite, seed: key["derive_ikm_hex"].hex), key["public_b64"].base64)
         }
+        return SealedVectors.noXWing
     }
 
     private func headerOf(_ inputs: Vector) throws -> SealedHeader {
@@ -151,7 +178,7 @@ final class SealedVectorTests: XCTestCase {
 
     // MARK: - Sealing
 
-    private func sealing(_ entry: Vector) throws {
+    private func sealing(_ entry: Vector) throws -> String? {
         let info = entry["info_hex"].hex
         let parsed = try SealedHeader(parsing: info)
         let raw = entry["create_body_json"].utf8
@@ -168,9 +195,9 @@ final class SealedVectorTests: XCTestCase {
                 count: Int(body.seal.count), owner: parsed.owner, sealId: body.seal.sealId,
                 result: (body.seal.resultSuite, body.seal.resultPublic), pool: body.pool?.terms),
             parsed)
-        // The library seals to X25519, and it seals and opens nothing for X-Wing.
+        // It is not sealed again, and what must not open is not tried.
         let recipient = entry["recipient"]
-        guard recipient["suite"].text == SealedVectors.x25519 else { return }
+        guard recipient["suite"].text == SealedVectors.x25519 else { return SealedVectors.noXWing }
         let frame = try SealedCreateFrame(parsed, pool: body.pool)
         XCTAssertEqual(frame.info, info)
         XCTAssertEqual(frame.fitting(requests.map { $0["plaintext"].utf8.count }), requests.count)
@@ -179,7 +206,7 @@ final class SealedVectorTests: XCTestCase {
             ephemeralSeedForTests: entry["sender_randomness"]["ikm_e_hex"].hex)
         let again = try frame.body(enc: sender.enc) { index in
             XCTAssertEqual(requests[index]["index"].number, index)
-            XCTAssertEqual(SealedMessages.item(index), requests[index]["aad_hex"].hex)
+            XCTAssertEqual(try SealedMessages.item(index), requests[index]["aad_hex"].hex)
             return try sender.seal(requests[index]["plaintext"].utf8, aad: SealedMessages.item(index))
         }
         XCTAssertEqual(again.batchId, entry["batch_id"].text)
@@ -197,19 +224,22 @@ final class SealedVectorTests: XCTestCase {
             XCTAssertEqual(
                 found.firstIndex(of: nil), other["expect"]["first_failing_index"].number, other["variant"].text)
         }
+        return nil
     }
 
-    private func refusedBody(_ entry: Vector) throws {
+    private func refusedBody(_ entry: Vector) throws -> String? {
         let reason = entry["expect"]["refused"].text
         let read = { try SealedCreateBody(parsing: entry["body_json"].utf8) }
         guard reason == "result_key_unusable" else {
             refused(reason, entry["variant"].text) { try read() }
-            return
+            return nil
         }
         let seal = try read().seal
-        refused(seal.resultSuite == .xwing ? "xwing_unavailable" : "public_key_unusable", entry["variant"].text) {
+        let isXWing = seal.resultSuite == .xwing
+        refused(isXWing ? "xwing_unavailable" : "public_key_unusable", entry["variant"].text) {
             try SealedRecipient.checkPublicHalf(seal.resultSuite, seal.resultPublic)
         }
+        return isXWing ? SealedVectors.noXWing : nil
     }
 
     // MARK: - Receipts, refusals and validation details
@@ -306,12 +336,13 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(error.index, expected.has("index") ? expected["index"].number : nil, name, line: line)
     }
 
-    private func validationDetail(_ entry: Vector) async throws {
+    private func validationDetail(_ entry: Vector) async throws -> String? {
         let detail = entry["validation_detail"]
         let view = try SealedVectors.view(entry["this_batch"])
         for name in ["answer_400_json", "answer_400_out_of_order_json"] {
             guard case .detail = try SealedReply.read(view, status: 400, detail[name].utf8) else {
-                return XCTFail("no detail")
+                XCTFail("no detail")
+                return nil
             }
         }
         let raw = detail["detail_json"].utf8
@@ -330,14 +361,17 @@ final class SealedVectorTests: XCTestCase {
                 index: detail["index"].number, rule: detail["rule"].text, message: detail["message"].text))
         }
         for other in detail["details_that_must_not_be_shown"].entries {
-            let batch = entry[other["checked_by"].text]
-            await refused(other["expect"]["reason"].text, other["variant"].text) {
-                let held = try SealedReply.detail(try SealedVectors.view(batch), other["detail_json"].utf8)
-                // What is left of an X-Wing case needs a key that this library cannot use.
-                guard let open else { throw SealedFormatError(other["expect"]["reason"].text) }
-                return try await held.open(open)
+            let (batch, reason) = (entry[other["checked_by"].text], other["expect"]["reason"].text)
+            let read = { try SealedReply.detail(try SealedVectors.view(batch), other["detail_json"].utf8) }
+            // Only a wrong plaintext is found by opening it. All else is refused before.
+            guard reason == "detail_plaintext" else {
+                refused(reason, other["variant"].text) { try read() }
+                continue
             }
+            let signed = try read()
+            if let open { await refused(reason, other["variant"].text) { try await signed.open(open) } }
         }
+        return open == nil ? SealedVectors.noXWing : nil
     }
 
     private func detailPlaintext(_ entry: Vector) throws {
@@ -354,7 +388,7 @@ final class SealedVectorTests: XCTestCase {
             entry["variant"].text)
     }
 
-    private func answerAsReceived(_ entry: Vector) async throws {
+    private func answerAsReceived(_ entry: Vector) async throws -> String? {
         let name = entry["case"].text
         let batch = try XCTUnwrap(Self.details["cases"].entries.first { $0["name"].text == name })["this_batch"]
         let view = try SealedVectors.view(batch)
@@ -363,17 +397,21 @@ final class SealedVectorTests: XCTestCase {
         let read = { try SealedReply.read(view, status: status, entry["body_b64"].base64) }
         guard entry["expect"]["accepted"].flag else {
             refused(entry["expect"]["reason"].text, entry["variant"].text) { try read() }
-            return
+            return nil
         }
         let checked = try read()
-        if case .detail(let detail) = checked, let open = try recipient(name) {
-            let shown = try await detail.open(open)
-            XCTAssertFalse(shown.rule.isEmpty)
-        }
         if entry["expect"].has("code") {
-            guard case .unsigned(let code) = checked else { return XCTFail("signed") }
+            guard case .unsigned(let code) = checked else {
+                XCTFail("signed")
+                return nil
+            }
             XCTAssertEqual(code, entry["expect"]["code"].text)
         }
+        guard case .detail(let detail) = checked else { return nil }
+        guard let open = try recipient(name) else { return SealedVectors.noXWing }
+        let shown = try await detail.open(open)
+        XCTAssertFalse(shown.rule.isEmpty)
+        return nil
     }
 
     // MARK: - Answers: the four checks
@@ -417,7 +455,7 @@ final class SealedVectorTests: XCTestCase {
         try SealedAnswers.finished(try SealedAnswers.read(json, "read answer"))
     }
 
-    private func finishedJob(_ entry: Vector) async throws {
+    private func finishedJob(_ entry: Vector) async throws -> String? {
         let view = try SealedVectors.view(entry, signer: entry["signing_key"].text)
         let open = try recipient(entry["name"].text)
         var texts = ["summary": entry["summary"]["json"].text]
@@ -453,6 +491,7 @@ final class SealedVectorTests: XCTestCase {
                 XCTAssertEqual(error.index, expected.has("index") ? expected["index"].number : nil, name)
             }
         }
+        return open == nil ? SealedVectors.noXWing : nil
     }
 
     private func readsOfFinishedJob(_ entry: Vector) throws {
@@ -520,7 +559,7 @@ final class SealedVectorTests: XCTestCase {
 
     // MARK: - The one spelling
 
-    private func spelling(_ entry: Vector) throws {
+    private func spelling(_ entry: Vector) throws -> String? {
         let schemas: [String: SealedSchema?] = [
             "seal block of a create": .sealBlock,
             "seal object in the API's answers": .apiSeal,
@@ -528,12 +567,12 @@ final class SealedVectorTests: XCTestCase {
             "sealed detail of a validation error": .sealedDetail,
             "answer as returned": .returnedAnswer,
             "final summary": .finalSummary,
-            // Objects that only the gateway reads or writes.
+            // Objects of the gateway's own.
             "stored receipt": nil, "manifest, v 2": nil, "stored answer": nil, "deletion marker": nil
         ]
         let name = entry["object"].text
         guard let schema = try XCTUnwrap(schemas[name], "an object that this test does not know: \(name)") else {
-            return
+            return SealedVectors.gatewaysOwn
         }
         XCTAssertEqual(schema.limit, entry["limit"].number, name)
         let valid = entry["valid_json"].utf8
@@ -547,6 +586,7 @@ final class SealedVectorTests: XCTestCase {
             XCTAssertTrue(error is SealedFormatError, variant["variant"].text)
         }
         refused("too_large", name) { try schema.read([UInt8](repeating: 0x20, count: schema.limit + 1)) }
+        return nil
     }
 }
 #endif

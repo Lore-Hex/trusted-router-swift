@@ -253,6 +253,17 @@ final class SealedEvidenceTests: XCTestCase {
         }
     }
 
+    func testOfATokenWithoutItsTimesTheExpiryIsNamedFirst() {
+        for (edit, name) in [
+            ({ $0["exp"] = nil; $0["iat"] = nil }, "exp"), ({ $0["exp"] = "x"; $0["iat"] = "x" }, "exp"),
+            ({ $0["iat"] = nil; $0["nbf"] = "x" }, "iat"), ({ $0["nbf"] = "x" }, "nbf")
+        ] as [(Edit, String)] {
+            refused(2, "invalid_token_time", ending: "): \(name) must be an integer from 0 to 2^53") {
+                try verified(holder.att(document, edit))
+            }
+        }
+    }
+
     func testATokenMayGiveItsAudienceAndNonceAsAListOfOneAndNoStartAndNoZone() throws {
         let claims = try verified(holder.att(document) {
             $0["aud"] = [$0["aud"]!]

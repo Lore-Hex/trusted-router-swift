@@ -43,11 +43,10 @@ private struct SealedMetadata {
               signed["spec_version"]?.string?.bytes.starts(with: "1.".utf8) == true,
               let version = signed["version"]?.spelledInteger, version > 0,
               let expires = signed["expires"]?.string.flatMap({ SealedDate.seconds($0) }),
-              let listed = document.value["signatures"]?.list, listed.count <= Self.maxEntries else {
+              let listed = document.value["signatures"]?.list, listed.count <= Self.maxEntries,
+              let covered = signed.canonical() else {
             throw SealedUpdateFailure.form
         }
-        var covered: [UInt8] = []
-        guard signed.canonical(to: &covered) else { throw SealedUpdateFailure.form }
         // A key that has not signed yet stands with an empty signature, which counts for nothing.
         signatures = try listed.map { entry in
             guard let name = entry["keyid"]?.string, let digits = entry["sig"]?.string,

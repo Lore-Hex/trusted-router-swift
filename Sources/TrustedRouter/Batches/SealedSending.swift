@@ -141,10 +141,10 @@ extension SealedCall {
                 let held = try files.readJobFile(place, expected: job.batchId)
                 // Another sending of this body was accepted meanwhile.
                 guard held.state != .accepted else { return held }
-                // The system can send a request again by itself, and a refusal in
-                // the job file is another call's, which had sent this body before.
-                let isOnly = isFirst && answer?.sendings == 1 && held.state == .sealed
-                throw pool.map { Self.poolNotTaken(place, $0, isOnly: isOnly) }
+                // The system can send a request again by itself.
+                let isOnly = isFirst && answer?.sendings == 1
+                // A refusal in the job file is another call's, which had sent this body before.
+                throw pool.map { Self.poolNotTaken(place, $0, isOnly: isOnly && held.state == .sealed) }
                     ?? Self.notTaken(place, isOnly: isOnly)
             case .declined(let answered):
                 throw Self.stopped(place, job.batchId, answered, status: answer?.status)

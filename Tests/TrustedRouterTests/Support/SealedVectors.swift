@@ -132,31 +132,59 @@ enum SealedVectors {
         }
     }
 
-    /// A case by its name, its variant, its object or its mode.
-    static func name(_ entry: Vector) -> String {
-        ["name", "variant", "object", "mode"].first { entry.has($0) }.map { entry[$0].text } ?? entry.path
+    /// Each case by its place, and its name, its variant, its object or its own member's name.
+    static func ids(_ cases: [Vector]) -> [String] {
+        cases.enumerated().map { place, entry in
+            let name = ["name", "variant", "object"].first { entry.has($0) }.map { entry[$0].text }
+            return "\(place) \(name ?? entry.path.components(separatedBy: ".").last ?? "")"
+        }
+    }
+
+    /// The cases at a dotted path of a file.
+    static func cases(_ file: String, _ path: String) -> [Vector] {
+        path.components(separatedBy: ".").reduce(self.file(file)) { $0[$1] }.entries
+    }
+
+    /// Why a case is not run, or not to its end.
+    static let noXWing = "X-Wing needs ML-KEM-768, which this library does not carry"
+    static let gatewaysOwn = "only the gateway reads or writes it"
+}
+
+/// Runs one case, and says why it left something out. Nil says that it left nothing out.
+typealias VectorRunner = (Vector) async throws -> String?
+
+/// A runner that leaves nothing out.
+func runsWhole(_ run: @escaping (Vector) async throws -> Void) -> VectorRunner {
+    { entry in
+        try await run(entry)
+        return nil
     }
 }
 
-/// Runs every case of every set of one file. A set without a runner fails, and
-/// so does a runner without a set, so nothing of a file can be left out.
+/// Runs every case of every set of one file. Each case is written down where it
+/// is run, and what was written down is compared with what a walk of its own
+/// finds in the file. So no set and no case can be passed over. `leftOut` names,
+/// with the reason, each case of which something is left out.
 func runVectors(
-    _ file: String, sets runners: [String: (Vector) async throws -> Void], notRun: [String: String] = [:],
+    _ file: String, sets runners: [String: VectorRunner], leftOut: [String: [String: String]] = [:],
     line: UInt = #line
 ) async throws {
-    let sets = SealedVectors.sets(SealedVectors.file(file))
-    XCTAssertEqual(Set(sets.keys), Set(runners.keys).union(notRun.keys), "the sets of \(file)", line: line)
+    var taken: [String: [String]] = [:]
+    var parted: [String: [String: String]] = [:]
     for (path, run) in runners.sorted(by: { $0.key < $1.key }) {
-        let cases = sets[path]?.entries ?? []
-        XCTAssertFalse(cases.isEmpty, "\(file) \(path)", line: line)
-        for entry in cases {
+        let cases = SealedVectors.cases(file, path)
+        for (id, entry) in zip(SealedVectors.ids(cases), cases) {
             do {
-                try await run(entry)
+                taken[path, default: []].append(id)
+                if let reason = try await run(entry) { parted[path, default: [:]][id] = reason }
             } catch {
-                XCTFail("\(file) \(path) \(SealedVectors.name(entry)): \(error)", line: line)
+                XCTFail("\(file) \(path) \(id): \(error)", line: line)
             }
         }
     }
+    let held = SealedVectors.sets(SealedVectors.file(file)).mapValues { SealedVectors.ids($0.entries) }
+    XCTAssertEqual(taken, held, "the cases of \(file)", line: line)
+    XCTAssertEqual(parted, leftOut, "what is left out of \(file)", line: line)
 }
 
 /// Runs what has to be refused, and gives the refusal.

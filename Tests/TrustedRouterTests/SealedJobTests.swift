@@ -95,6 +95,40 @@ final class SealedJobTests: XCTestCase {
 
     #if canImport(CryptoKit)
 
+    /// The same for what a text goes through before it is a job, a request or an answer, and for a part of it:
+    /// each part is a place in the whole text.
+    func testNothingInsideTheLibraryShowsTheTextThatItHolds() throws {
+        let folder = try SealedFolder(self)
+        let (words, file) = ("unit words", Self.text("x25519_sealed"))
+        try folder.write("orders.sealed.json", file)
+        let reading = SealedFiles().readRegularFile(folder.file("orders.sealed.json"), limit: SealedLimits.jobFile)
+        guard case .read(let bytes, _) = reading else { return XCTFail("not read") }
+        let job = try SealedJobRecord(parsing: bytes)
+        guard case .seed(let seed) = job.holder else { return XCTFail("no seed") }
+        let document = try XCTUnwrap(SealedJSON.read(bytes))
+        let key = try XCTUnwrap(document.value["result_key"])
+        let stored = try XCTUnwrap(key["private_seed"])
+        let request = BatchRequest(customId: "a", body: ["content": words])
+        let sent = SealedRequest(path: "/", headers: ["x-unit": words], body: Array(words.utf8))
+        let answer = SealedHTTPAnswer(status: 200, retryAfter: nil, body: Array(words.utf8))
+        let values: [Any] = [
+            reading, document, document.value, try XCTUnwrap(document.value["endpoint"]), key, stored,
+            try XCTUnwrap(stored.string), job, job.holder, request, request.item, sent, answer, SealedReceived.answer(answer)
+        ]
+        // As a text and as a list of its bytes.
+        let hidden = [seed, Array(base64(seed).utf8), Array(words.utf8)].flatMap { bytes in
+            [String(decoding: bytes, as: UTF8.self), bytes.map(String.init).joined(separator: ", ")]
+        }
+        for value in values {
+            var dumped = ""
+            dump(value, to: &dumped)
+            let children = Mirror(reflecting: value).children.map { "\($0)" }
+            for text in [dumped, "\(value)", String(reflecting: value), "\([value])", "\(Optional(value) as Any)"] + children {
+                for held in hidden { XCTAssertFalse(text.contains(held), "\(type(of: value))") }
+            }
+        }
+    }
+
     // MARK: - The shared vectors
 
     private static let reasons = [
@@ -106,27 +140,33 @@ final class SealedJobTests: XCTestCase {
     ]
 
     func testTheSharedJobFiles() async throws {
-        try await runVectors("job-file.json", sets: ["cases": { try await self.sharedFile($0) }])
+        try await runVectors("job-file.json", sets: ["cases": { try await self.sharedFile($0) }], leftOut: [
+            "cases": Dictionary(uniqueKeysWithValues: [
+                "6 xwing_sealed", "7 xwing_accepted", "8 xwing_refused", "9 xwing_external", "10 xwing_replaces",
+                "11 xwing_seed_not_of_its_public_key"
+            ].map { ($0, SealedVectors.noXWing) })
+        ])
         XCTAssertEqual(Self.cases.count, 41)
         XCTAssertEqual(
             Set(Self.cases.compactMap { $0["expect"].has("rule") ? $0["expect"]["rule"].text : nil }), Set(Self.reasons.keys))
     }
 
-    private func sharedFile(_ entry: Vector) async throws {
+    private func sharedFile(_ entry: Vector) async throws -> String? {
         let (name, text) = (entry["variant"].text, entry["job_file_json"].text)
         let read = { try SealedJobRecord(parsing: Array(text.utf8)) }
         if text.range(of: #""result_key":\{"suite":"xwing[^}]*"private_seed""#, options: .regularExpression) != nil {
             // The seed's key pair needs ML-KEM-768, so even a wrong one is not noticed here.
             XCTAssertTrue(refused("xwing_unavailable", name) { try read() } is SealedCryptoUnavailableError)
-            return
+            return SealedVectors.noXWing
         }
         guard entry["expect"]["accepted"].flag else {
             refuses(try XCTUnwrap(Self.reasons[entry["expect"]["rule"].text]), "", name) { try read() }
-            return
+            return nil
         }
         let job = try read()
         XCTAssertEqual(try job.checkedBytes(), job.encoded(), name)
-        guard entry.has("answer"), job.resultSuite == .x25519 else { return }
+        guard entry.has("answer") else { return nil }
+        guard job.resultSuite == .x25519 else { return SealedVectors.noXWing }
         let returned = try SealedAnswers.answer(
             try XCTUnwrap(SealedJSON.read(entry["answer"]["returned_json"].utf8)).value)
         let open: SealedOpen
@@ -136,27 +176,30 @@ final class SealedJobTests: XCTestCase {
         }
         let opened = try await SealedResults.open(returned, try job.view(), open)
         XCTAssertEqual(opened, entry["answer"]["plaintext"].utf8, name)
+        return nil
     }
 
     // MARK: - One member changed in a file that is otherwise whole
 
     /// The file with the value of one member of an object replaced, by its path
-    /// of names. Nil takes the member away.
+    /// of names. Nil takes the member away, and one that is not there is added.
     static func changed(_ variant: String, _ path: [String], _ value: String?) -> String {
-        func edit(_ text: String, _ path: ArraySlice<String>) -> String {
-            guard let name = path.first, let read = SealedJSON.read(Array(text.utf8))?.value,
-                  let old = read.spelling(of: name).map({ String(decoding: $0, as: UTF8.self) }) else {
-                fatalError("no \(path) in \(variant)")
-            }
-            let member = "\"\(name)\":\(old)"
-            precondition(text.components(separatedBy: member).count == 2)
-            guard path.count == 1, value == nil else {
-                let new = path.count == 1 ? value ?? "" : edit(old, path.dropFirst())
-                return text.replacingOccurrences(of: member, with: "\"\(name)\":\(new)")
-            }
-            return text.replacingOccurrences(of: "," + member, with: "").replacingOccurrences(of: member + ",", with: "")
+        changed(text: text(variant), path[...], value)
+    }
+
+    private static func changed(text: String, _ path: ArraySlice<String>, _ value: String?) -> String {
+        guard let name = path.first, let read = SealedJSON.read(Array(text.utf8))?.value else { fatalError("no \(path)") }
+        guard let old = read.spelling(of: name).map({ String(decoding: $0, as: UTF8.self) }) else {
+            guard path.count == 1, let value else { fatalError("no \(path)") }
+            return "{\"\(name)\":\(value)," + text.dropFirst()
         }
-        return edit(text(variant), path[...])
+        let member = "\"\(name)\":\(old)"
+        precondition(text.components(separatedBy: member).count == 2)
+        guard path.count == 1, value == nil else {
+            let new = path.count == 1 ? value ?? "" : changed(text: old, path.dropFirst(), value)
+            return text.replacingOccurrences(of: member, with: "\"\(name)\":\(new)")
+        }
+        return text.replacingOccurrences(of: "," + member, with: "").replacingOccurrences(of: member + ",", with: "")
     }
 
     private func member(_ variant: String, _ name: String) throws -> SealedText {
@@ -181,9 +224,10 @@ final class SealedJobTests: XCTestCase {
         XCTAssertNotEqual(document, otherKey)
         let resultKey = "{\"suite\":\"\(SealedVectors.x25519)\",\"public_key\":\(quoted(sealed.resultPublic))"
         guard case .seed(let seed) = sealed.holder else { return XCTFail("no seed") }
+        let otherHalf = sealed.resultPublic.dropLast() + [sealed.resultPublic[31] ^ 1]
         for (name, variant, path, value, reason, place) in [
             ("a fraction for the count", "x25519_sealed", ["count"], "3.0", "job_file_invalid", "whole number"),
-            ("another count", "x25519_sealed", ["count"], "4", "job_file_invalid", "custom_ids"),
+            ("another count", "x25519_sealed", ["count"], "4", "job_file_mismatch", "count"),
             ("another endpoint", "x25519_sealed", ["endpoint"], "\"/v1/responses\"", "job_file_mismatch", "endpoint"),
             ("an unknown member of result_key", "x25519_sealed", ["result_key"],
              "\(resultKey),\"private_seed\":\(quoted(seed)),\"note\":1}", "job_file_invalid", "result_key must hold"),
@@ -193,6 +237,11 @@ final class SealedJobTests: XCTestCase {
              "\(resultKey),\"private_seed\":\(quoted(seed)),\"external\":\"x\"}", "job_file_invalid", "exactly one"),
             ("an empty external name", "x25519_external", ["result_key", "external"], "\"\"", "job_file_invalid", "external"),
             ("a short seed", "x25519_sealed", ["result_key", "private_seed"], "\"AAAA\"", "job_file_invalid", "32 bytes"),
+            // The seed does not give this public half, and that says more than that the header has another.
+            ("a changed byte of the public half", "x25519_sealed", ["result_key", "public_key"], quoted(otherHalf),
+             "job_file_seed_mismatch", "private_seed does not give"),
+            ("another public half of an outside key", "x25519_external", ["result_key", "public_key"], quoted(otherHalf),
+             "job_file_mismatch", "the result key is not the header's"),
             ("another suite of the result key", "x25519_sealed", ["result_key", "suite"], "\"other\"", "job_file_invalid", "suite"),
             ("an unknown state", "x25519_sealed", ["state"], "\"Accepted\"", "job_file_invalid", "state must be"),
             ("a sealed job without its body", "x25519_sealed", ["body"], nil, "job_file_invalid", "sealed job file"),
@@ -241,23 +290,116 @@ final class SealedJobTests: XCTestCase {
         }
     }
 
-    func testTheCountAndTheModelAreTheHeadersByTheirBytes() throws {
+    /// One fault in the file `x25519_replaces`: a member with another value, without one, or added.
+    struct Fault {
+        let path: [String]
+        let value: String?
+        let reason: String
+        let place: String
+
+        init(_ path: [String], _ value: String?, _ place: String, _ reason: String = "job_file_invalid") {
+            (self.path, self.value, self.place, self.reason) = (path, value, place, reason)
+        }
+
+        /// Whether both can be in one file.
+        func isBeside(_ other: Fault) -> Bool {
+            !path.starts(with: other.path) && !other.path.starts(with: path)
+        }
+    }
+
+    /// Faults in the order in which every client of encrypted batches looks for them.
+    static func faults() throws -> [Fault] {
+        let bytes = { (value: UInt8, count: Int) in "\"\(SealedBytes.base64([UInt8](repeating: value, count: count)))\"" }
+        let (short, digits) = ("\"AAAA\"", String(repeating: "0", count: 32))
+        let other = [UInt8](repeating: 7, count: 32)
+        let otherKey = "{\"suite\":\"\(SealedVectors.x25519)\",\"public_key\":\"\(SealedBytes.base64(try SealedRecipient.publicHalf(.x25519, seed: other)))\""
+            + ",\"private_seed\":\(bytes(7, 32))}"
+        let mismatch = "job_file_mismatch"
+        return [
+            Fault(["v"], "2", "version 2, newer", "job_file_version"),
+            Fault(["note"], "1", "the job file must hold v"),
+            Fault(["header"], "\"x\"", "header must be standard base64"),
+            Fault(["enc"], "\"x\"", "enc must be standard base64"),
+            Fault(["header"], short, "not a sealed batch's"),
+            Fault(["enc"], short, "not a sealed batch's"),
+            Fault(["batch_id"], "1", "batch_id must be a string"),
+            Fault(["batch_id"], "\"batch_\(digits)\"", "batch_id is not the hash", mismatch),
+            Fault(["count"], "3.5", "a whole number"),
+            Fault(["count"], "4", "the endpoint, model or count", mismatch),
+            Fault(["result_key", "note"], "1", "result_key must hold"),
+            Fault(["result_key", "suite"], "\"other\"", "result_key.suite"),
+            Fault(["result_key", "public_key"], short, "result_key.public_key must be 32 bytes"),
+            Fault(["result_key", "external"], "\"x\"", "exactly one"),
+            Fault(["result_key", "private_seed"], short, "result_key.private_seed must be 32 bytes"),
+            Fault(["result_key", "private_seed"], bytes(7, 32), "does not give its public_key", "job_file_seed_mismatch"),
+            Fault(["result_key"], otherKey, "the result key is not the header's", mismatch),
+            Fault(["epoch", "note"], "1", "epoch must hold"),
+            Fault(["epoch", "id"], "\"x\"", "epoch.id must be 32"),
+            Fault(["epoch", "result_signing_key"], short, "epoch.result_signing_key must be 32 bytes"),
+            Fault(["epoch", "seal_not_after"], "-1", "epoch.seal_not_after must be"),
+            Fault(["epoch", "open_not_after"], "-1", "epoch.open_not_after must be"),
+            Fault(["key_evidence", "note"], "1", "key_evidence must hold"),
+            Fault(["key_evidence", "document"], "\"x\"", "key_evidence.document must be"),
+            Fault(["key_evidence", "att"], "\"\"", "key_evidence.att must be"),
+            Fault(["key_evidence", "custody_list"], "\"x\"", "key_evidence.custody_list must be"),
+            Fault(["key_evidence", "custody_bundle"], "\"x\"", "key_evidence.custody_bundle must be"),
+            Fault(["key_evidence", "document"], short, "not a sealing-key document"),
+            Fault(["epoch", "id"], "\"\(digits)\"", "epoch is not named", mismatch),
+            Fault(["epoch", "result_signing_key"], bytes(1, 32), "epoch.result_signing_key is not", mismatch),
+            Fault(["epoch", "seal_not_after"], "1", "epoch times", mismatch),
+            Fault(["state"], "\"x\"", "state must be"),
+            Fault(["body"], "\"../x\"", "body must be a bare file name"),
+            Fault(["receipt"], short, "receipt must be 64 bytes"),
+            Fault(["refusal"], "\"x\"", "refusal must be standard base64"),
+            Fault(["receipt"], bytes(1, 64), "a sealed job file must hold"),
+            Fault(["custom_ids"], "[\"a\"]", "custom_ids must be"),
+            Fault(["replaces", "note"], "1", "replaces must hold"),
+            Fault(["replaces", "header"], "\"x\"", "replaces.header must be"),
+            Fault(["replaces", "enc"], "\"x\"", "replaces.enc must be"),
+            Fault(["replaces", "enc"], short, "replaces does not hold"),
+            Fault(["replaces", "batch_id"], "\"batch_\(digits)\"", "replaces.batch_id is not the hash", mismatch),
+            Fault(["replaces", "epoch", "note"], "1", "replaces.epoch must hold"),
+            Fault(["replaces", "epoch", "id"], "\"x\"", "replaces.epoch.id must be"),
+            Fault(["replaces", "epoch", "result_signing_key"], short, "replaces.epoch.result_signing_key must be"),
+            Fault(["replaces", "job_file"], "\"\"", "replaces.job_file must be")
+        ]
+    }
+
+    static func text(with faults: [Fault]) -> String {
+        faults.reduce(text("x25519_replaces")) { changed(text: $0, $1.path[...], $1.value) }
+    }
+
+    func testOfTwoFaultsTheFirstIsNamedThatEveryClientLooksFor() throws {
+        let faults = try Self.faults()
+        var pairs = 0
+        for (place, first) in faults.enumerated() {
+            let alone = Self.text(with: [first])
+            refuses(first.reason, first.place, "\(first.path)") { try SealedJobRecord(parsing: Array(alone.utf8)) }
+            // The next few: one that is looked for too early is found before those that it has passed.
+            for second in faults[(place + 1)...].filter(first.isBeside).prefix(4) {
+                let both = Self.text(with: [first, second])
+                refuses(first.reason, first.place, "\(first.path) before \(second.path)") {
+                    try SealedJobRecord(parsing: Array(both.utf8))
+                }
+                pairs += 1
+            }
+        }
+        XCTAssertGreaterThan(pairs, 170)
+    }
+
+    func testTheModelIsTheHeadersByItsBytes() throws {
         var job = try sealed()
-        job.customIds = nil
-        XCTAssertNoThrow(try job.check())
-        job.count += 1
-        refuses("job_file_mismatch", "count") { try job.check() }
-        job.count -= 1
+        let read = { (job: SealedJobRecord) in try SealedJobRecord(parsing: job.encoded()) }
         // U+212A is a K to Swift's String, and three other bytes to everybody else.
         var header = try SealedHeader(parsing: job.header)
         header.model = "unit/K"
         job.header = try header.encoded()
         job.batchId = try SealedMessages.batchId(header: job.header, enc: job.enc)
         job.model = "unit/K"
-        XCTAssertNoThrow(try job.check())
+        XCTAssertEqual(try read(job), job)
         job.model = "unit/\u{212a}"
         XCTAssertTrue(job.model == "unit/K")
-        refuses("job_file_mismatch", "model") { try job.check() }
+        refuses("job_file_mismatch", "model") { try read(job) }
     }
 
     // MARK: - Writing
@@ -277,7 +419,7 @@ final class SealedJobTests: XCTestCase {
         for (reason, place, edit) in [
             ("job_file_invalid", "would not reopen (result_key.external", { $0.holder = .external(SealedText("")) }),
             ("job_file_invalid", "accepted job file", { $0.state = .accepted }),
-            ("job_file_invalid", "custom_ids", { $0.count += 1 }),
+            ("job_file_mismatch", "count", { $0.count += 1 }),
             ("job_file_mismatch", "epoch times", { $0.epoch.sealNotAfter = 0 }),
             // It would open, and as another value: two halves in a row are one character when they are read.
             ("job_file_invalid", "as it was written", {

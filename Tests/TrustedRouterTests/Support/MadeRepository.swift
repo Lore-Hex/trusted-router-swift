@@ -37,8 +37,7 @@ struct MadeRepository {
             "expires": .text(Self.time(now + 86_400))
         ]
         edit(&value)
-        var covered: [UInt8] = []
-        _ = SealedJSON.read(value.utf8)?.value.canonical(to: &covered)
+        let covered = SealedJSON.read(value.utf8)?.value.canonical() ?? []
         var file: MadeJSON = [
             "signatures": .list(names.map {
                 ["keyid": .text($0), "sig": .text(hexText(signers[$0]!.sign(covered)))]

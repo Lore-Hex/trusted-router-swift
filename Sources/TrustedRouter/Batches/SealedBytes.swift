@@ -246,7 +246,8 @@ enum SealedForm {
     /// A Pool run's name, `<generation>-<n>`. The answers of a managed job have the empty one.
     static func run(_ bytes: ArraySlice<UInt8>, _ what: String, allowEmpty: Bool) throws -> String {
         if bytes.isEmpty, allowEmpty { return "" }
-        let parts = bytes.split(separator: UInt8(ascii: "-"), omittingEmptySubsequences: false)
+        // Two numbers of 19 digits and a hyphen are 39 characters. A longer text is not even split.
+        let parts = bytes.count > 39 ? [] : bytes.split(separator: UInt8(ascii: "-"), omittingEmptySubsequences: false)
         guard parts.count == 2, decimal(parts[0], limit: .max) != nil,
               let count = decimal(parts[1], limit: .max), count >= 1 else {
             throw SealedFormatError.invalidValue("\(what) is not a well-formed run name")
@@ -254,22 +255,28 @@ enum SealedForm {
         return SealedBytes.string(bytes)
     }
 
-    /// `items` of a kept entry: ascending `a` or `a-b`, neither overlapping nor adjacent.
-    static func keptItems(_ items: ArraySlice<UInt8>) throws -> [ClosedRange<Int64>] {
-        var ranges: [ClosedRange<Int64>] = []
-        for part in items.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false) {
+    /// `items` of a kept entry: ascending `a` or `a-b`, neither overlapping nor
+    /// adjacent. Each range is handed on when it is read and none is collected:
+    /// the text can be as long as an answer, and the first fault ends the work.
+    static func keptItems(_ items: ArraySlice<UInt8>, _ take: (ClosedRange<Int64>) throws -> Void) throws {
+        var rest = items
+        var previous: Int64 = -2
+        while true {
+            // Two numbers of 16 digits and a hyphen are 33 characters. A longer part is no range.
+            let part = rest.prefix(34).prefix { $0 != UInt8(ascii: ",") }
             let ends = part.split(separator: UInt8(ascii: "-"), omittingEmptySubsequences: false)
             guard ends.count <= 2, let first = ends.first.flatMap({ decimal($0, limit: 9_999_999_999_999_999) }),
                   let last = ends.last.flatMap({ decimal($0, limit: 9_999_999_999_999_999) }) else {
                 throw SealedFormatError.invalidValue("kept items")
             }
             guard ends.count == 1 || first < last else { throw SealedFormatError.invalidValue("kept items range") }
-            if let previous = ranges.last, first <= previous.upperBound + 1 {
-                throw SealedFormatError.invalidValue("kept items order")
-            }
-            ranges.append(first...last)
+            guard first > previous + 1 else { throw SealedFormatError.invalidValue("kept items order") }
+            try take(first...last)
+            previous = last
+            rest = rest.dropFirst(part.count)
+            guard !rest.isEmpty else { return }
+            rest = rest.dropFirst() // The comma.
         }
-        return ranges
     }
 
     /// The run that `kept` names for each index, each exactly once.
@@ -279,7 +286,7 @@ enum SealedForm {
         for entry in entries {
             guard entry.isObject else { throw SealedFormatError.invalidValue("kept entry") }
             let name = try run(entry["run"]?.string?.bytes ?? [], "kept run", allowEmpty: false)
-            for range in try keptItems(entry["items"]?.string?.bytes ?? []) {
+            try keptItems(entry["items"]?.string?.bytes ?? []) { range in
                 guard range.upperBound < Int64(count) else {
                     throw SealedFormatError.invalidValue("kept names an index beyond count")
                 }

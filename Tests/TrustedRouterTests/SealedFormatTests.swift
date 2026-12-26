@@ -70,12 +70,50 @@ final class SealedFormatTests: XCTestCase {
     }
 
     func testTheKeptItemsOfARunAreAscendingAndNeitherOverlapNorTouch() throws {
-        let read = { (items: String) in try SealedForm.keptItems(Array(items.utf8)[...]) }
+        let read = { (items: String) -> [ClosedRange<Int64>] in
+            var ranges: [ClosedRange<Int64>] = []
+            try SealedForm.keptItems(Array(items.utf8)[...]) { ranges.append($0) }
+            return ranges
+        }
         XCTAssertEqual(try read("0"), [0...0])
         XCTAssertEqual(try read("0-2,4,6-9007199254740993"), [0...2, 4...4, 6...9_007_199_254_740_993])
         for items in ["", "a", "01", "1-", "-1", "1,,3", "0 ", "10000000000000000", "2-1", "1-1", "3,1", "0,1", "0-2,2",
                       "0-2,3-4", "1-2-3", ",", "0,", "99999999999999999999"] {
             refuses("invalid_value", "", items) { try read(items) }
+        }
+    }
+
+    /// Each is handed on when it is read, so nothing after the first fault is looked at.
+    func testTheKeptItemsEndAtTheFirstFault() {
+        for (items, taken) in [
+            ("0-2,4,4,6", [0...2, 4...4]), ("7,,9", [7...7]), ("1,2-", [1...1]), ("x,1", [])
+        ] as [(String, [ClosedRange<Int64>])] {
+            var seen: [ClosedRange<Int64>] = []
+            refuses("invalid_value", "", items) {
+                try SealedForm.keptItems(Array(items.utf8)[...]) { seen.append($0) }
+            }
+            XCTAssertEqual(seen, taken, items)
+        }
+        struct Enough: Error {}
+        var count = 0
+        XCTAssertThrowsError(try SealedForm.keptItems(Array("0,2,4".utf8)[...]) { _ in
+            count += 1
+            if count == 2 { throw Enough() }
+        }) { XCTAssertTrue($0 is Enough) }
+        XCTAssertEqual(count, 2)
+    }
+
+    /// Whoever answers can make these two texts as long as an answer. Cut in parts, one of
+    /// 32 MiB takes a gigabyte, and in a test build some seconds.
+    func testARunAndKeptItemsOfAnyLengthAreRefusedAtOnce() {
+        for text in ["--", ",,", "11", "1-", "-,"] {
+            let pair = text.utf8.reversed().reduce(UInt16(0)) { $0 << 8 | UInt16($1) }
+            let given = [UInt16](repeating: pair.littleEndian, count: 16 << 20).withUnsafeBytes { Array($0) }
+            XCTAssertTrue(given.count == 32 << 20 && given.starts(with: text.utf8))
+            let start = Date()
+            refuses("invalid_value", "", text) { try SealedForm.run(given[...], "run", allowEmpty: true) }
+            refuses("invalid_value", "", text) { try SealedForm.keptItems(given[...]) { _ in } }
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, text)
         }
     }
 
@@ -102,7 +140,7 @@ final class SealedFormatTests: XCTestCase {
         XCTAssertEqual(try read("", true), "")
         for run in ["0-1", "9223372036854775807-9223372036854775807"] { XCTAssertEqual(try read(run, false), run) }
         for run in ["", "1", "1-0", "01-1", "1-01", "1-1-1", "-1", "1-", "9223372036854775808-1", "1-99999999999999999999",
-                    "+1-1", "1- 1"] {
+                    "+1-1", "1- 1", "9223372036854775807-9223372036854775807-", "9223372036854775807-92233720368547758070"] {
             refuses("invalid_value", "run name", run) { try read(run, false) }
         }
     }
@@ -439,6 +477,14 @@ final class SealedFormatTests: XCTestCase {
         let enc = try poolCase["enc_b64"].base64
         XCTAssertEqual(try SealedMessages.batchId(header: header, enc: enc), try poolCase["batch_id"].text)
         refuses("invalid_value", "enc") { try SealedMessages.batchId(header: header, enc: Array(enc.dropFirst())) }
+    }
+
+    func testAdditionalDataIsOnlyForARequestThatABatchCanHold() throws {
+        XCTAssertEqual(try SealedMessages.item(0), SealedBytes.canonical("item", SealedBytes.u64(0)))
+        XCTAssertEqual(try SealedMessages.item(49_999), SealedBytes.canonical("item", SealedBytes.u64(49_999)))
+        for index in [-1, 50_000, Int.min, Int.max] {
+            refuses("invalid_value", "index", "\(index)") { try SealedMessages.item(index) }
+        }
     }
 
     private func view(_ batch: Vector, _ signer: SignerForTests) throws -> SealedBatchView {

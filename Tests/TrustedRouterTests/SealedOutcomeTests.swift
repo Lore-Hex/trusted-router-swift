@@ -384,23 +384,33 @@ final class SealedOutcomeTests: XCTestCase {
 
     /// The system can send a request again by itself, and only its count tells.
     func testAfterTwoSendingsOfOneRequestTheSameAnswerSettlesNothing() async throws {
-        for sendings in [1, 2] {
+        for (isPool, sendings) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
             let world = try SealedWorld(self)
-            _ = try world.files(known: false)
+            let terms = isPool
+                ? try SealedPoolAsSent(maxPrice: "85%", finishWithin: "4h", onDeadline: "cancel", minPrivacy: nil) : nil
+            _ = try world.files(known: false, pool: terms)
             let body = try world.folder.bytes(bodyFile)
-            let answer = refusing(400, "bad_request", param: "seal").body
+            let answer = isPool ? refusing(400, "sealed_pool_unavailable", param: "pool").body
+                : refusing(400, "bad_request", param: "seal").body
             let call = SealedCall(
                 machine: world.machine(), apiKey: unitCaller, send: { _ in
                     .answer(SealedHTTPAnswer(status: 400, retryAfter: nil, body: Array(answer), sendings: sendings))
                 }, timeout: 0, resultKey: nil)
             let (place, job) = (try world.folder.place(main), try world.stored())
             let send = { try await call.sendCreate(place, job, body, isNew: true) }
-            if sendings == 1 {
+            switch (isPool, sendings) {
+            case (false, 1):
                 await createError(
                     "sealed_batches_not_taken", .notTaken, status: 400, as: SealedBatchesNotTakenError.self, send)
-            } else {
+            case (true, 1):
+                await createError("sealed_pool_unavailable", .stopped, "It did not take this sending", status: 400, send)
+            case (false, _):
                 await uncertain("sealed_batches_not_taken", "another instance may have taken it", status: 400, send)
+            default:
+                await uncertain("sealed_pool_unavailable", "an earlier sending may have been accepted", status: 400, send)
             }
+            XCTAssertEqual(try world.stored(), job)
+            XCTAssertEqual(try world.folder.bytes(bodyFile), body)
         }
     }
 
@@ -416,10 +426,9 @@ final class SealedOutcomeTests: XCTestCase {
 
     func testARefusalInTheJobFileSaysThatTheBodyWasSentBefore() async throws {
         // Another process sends the stored body, and is refused, before this call has its answer.
-        for (answer, reason) in [
-            (unknownSeal, "sealed_batches_not_taken"),
-            ({ _ in refusing(400, "sealed_pool_unavailable", param: "pool") }, "sealed_pool_unavailable")
-        ] as [(SealedGateway.Answer, String)] {
+        for isPool in [false, true] {
+            let answer: SealedGateway.Answer = isPool
+                ? { _ in refusing(400, "sealed_pool_unavailable", param: "pool") } : unknownSeal
             let world = try SealedWorld(self)
             let gateway = world.gateway
             gateway.nextCreate { request in
@@ -430,7 +439,14 @@ final class SealedOutcomeTests: XCTestCase {
                 }
                 return try await answer(request)
             }
-            await uncertain(reason, status: 400) { try await world.create() }
+            if isPool {
+                await uncertain("sealed_pool_unavailable", status: 400) { try await world.create() }
+            } else {
+                // This answer is about its own sending alone, and says so.
+                await createError(
+                    "sealed_batches_not_taken", .notTaken, "that batch may exist", status: 400,
+                    as: SealedBatchesNotTakenError.self) { try await world.create() }
+            }
             assertKept(world, .refused)
         }
     }
