@@ -54,14 +54,8 @@ final class SealedFinishedJob: Sendable, ContentNotShown {
     /// Check 4 of one answer, and what it says.
     func result(at position: Int) async throws -> SealedBatchResult {
         let answer = answers[position]
-        try Task.checkCancellation()
-        let plaintext: [UInt8]
-        do {
-            plaintext = try await SealedResults.open(answer, view, open)
-        } catch {
-            try Task.checkCancellation()
-            throw error
-        }
+        let plaintext = try await SealedResults.open(answer, view, open)
+        // A cancelled iteration gives nothing more.
         try Task.checkCancellation()
         let item = SealedJSON.isUTF8(plaintext)
             ? SealedJSON.read(plaintext, maxValues: SealedJSON.maxOpenedValues)?.value : nil
@@ -106,7 +100,7 @@ extension SealedCall {
 
     /// Asks once for the batch by its id, with its header and its encapsulation.
     func read(_ view: SealedBatchView) async throws -> SealedReceived {
-        try await ask(SealedRequest(
+        try await send(SealedRequest(
             path: "\(Self.batchesPath)/\(view.batchId)",
             headers: ["TR-Sealed-Header": SealedBytes.base64(view.header),
                       "TR-Sealed-Enc": SealedBytes.base64(view.enc)]))

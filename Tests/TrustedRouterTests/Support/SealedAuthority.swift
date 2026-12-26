@@ -24,6 +24,8 @@ struct BundleEdits {
     var encoded: (inout [UInt8]) -> Void = { _ in }
     /// What the signer signs, if it is not the list.
     var covered: [UInt8]?
+    /// How it signs, if it is not its own way.
+    var sign: ((CurveSigner, [UInt8]) -> [UInt8])?
     /// The log entry's body, before the log signs anything.
     var body: (inout MadeJSON) -> Void = { _ in }
     var bodyBytes: (inout [UInt8]) -> Void = { _ in }
@@ -169,7 +171,8 @@ struct SealedAuthority {
         var edits = BundleEdits()
         edit(&edits)
         let certificate = certificate(edits)
-        let signature = base64(edits.signer.sign(edits.covered ?? raw))
+        let covered = edits.covered ?? raw
+        let signature = base64(edits.sign?(edits.signer, covered) ?? edits.signer.sign(covered))
         // Members in the order that the log signs them in.
         var about: MadeJSON = [
             "apiVersion": "0.0.1", "kind": "hashedrekord", "spec": [

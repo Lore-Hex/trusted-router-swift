@@ -146,13 +146,15 @@ final class SealedRootUpdateTests: XCTestCase {
 
     func testARootIsSignedByTheOneBeforeItAndByItself() async throws {
         let own = made
-        let stranger = MadeRepository(trustRoot: Self.newest)
+        // Each time every other rule holds, for the files after it too.
         // The new keys alone, though they are what the file itself names.
-        made.files["2.root.json"] = stranger.root(2)
-        await refused(unsigned, "by its own keys alone", table())
-        // The keys before alone, where the file names others.
+        made = MadeRepository(trustRoot: Self.newest)
+        await refused(unsigned, "by its own keys alone", table(), shipped: own.root(1))
+        made = own
+        // The keys before alone, where the file names others for the root.
         made.files["2.root.json"] = own.root(2) { value in
-            for name in MadeRepository.offline { value["keys"]![name] = MadeRepository.key(CurveSigner()) }
+            value["keys"]!["fourth"] = MadeRepository.key(CurveSigner())
+            value["roles"]!["root"] = ["keyids": ["fourth"], "threshold": 1]
         }
         await refused(unsigned, "by the keys before alone", table())
         made.files["2.root.json"] = own.root(2, by: ["first"])
@@ -241,6 +243,7 @@ final class SealedRootUpdateTests: XCTestCase {
         let whole = SealedBytes.string(made.root(2))
         for raw in [
             Array("".utf8), Array("[]".utf8), [0xFF], Array((whole + whole).utf8),
+            Array("{\"unit\":\"".utf8) + [0xFF] + Array("\",\(whole.dropFirst())".utf8),
             Array("{\"unit\":{\"a\":1,\"a\":2},\(whole.dropFirst())".utf8)
         ] {
             made.files["2.root.json"] = raw
@@ -282,14 +285,15 @@ final class SealedRootUpdateTests: XCTestCase {
         var after = before
         after.signers["third"] = CurveSigner()
         before.signers["third"] = after.signers["third"]
-        made.files["2.root.json"] = after.root(2, by: ["first", "second"])
-        await refused(unsigned, table(), shipped: before.root(1, by: ["first", "third"]))
-        made.files["2.root.json"] = after.root(2, by: ["first", "second", "third"])
+        // Every other file is signed as it should be.
         made.files["9.targets.json"] = after.targets()
         made.files["timestamp.json"] = after.signed("timestamp", 5, by: ["online"]) {
             $0["meta"] = ["snapshot.json": ["version": 7]]
         }
         made.files["7.snapshot.json"] = after.snapshot()
+        made.files["2.root.json"] = after.root(2, by: ["first", "second"])
+        await refused(unsigned, table(), shipped: before.root(1, by: ["first", "third"]))
+        made.files["2.root.json"] = after.root(2, by: ["first", "second", "third"])
         _ = try await update(table(), shipped: before.root(1, by: ["first", "third"]))
     }
 

@@ -46,6 +46,30 @@ final class SealedSourceTests: XCTestCase {
         ])
     }
 
+    /// Where the platform has no CryptoKit, a call about an encrypted batch ends
+    /// before it reads or sends anything. The three functions are all that begin one.
+    func testEveryCallAsksForThePlatformsCryptographyFirst() throws {
+        let text = try String(contentsOf: Self.sources.appendingPathComponent("Batches/Batches.swift"), encoding: .utf8)
+        let begun = text.components(separatedBy: ") async throws -> SealedBatchJob {\n").dropFirst()
+        XCTAssertEqual(begun.count, 3)
+        for body in begun { XCTAssertTrue(body.hasPrefix("        try SealedCrypto.requirePlatform()\n"), body) }
+    }
+
+    /// No test can see whether data left the drive's own memory.
+    func testAFileIsPutOnTheDiskItself() throws {
+        XCTAssertEqual(try lines(with: "FULLFSYNC"), ["SealedFiles.swift: if fcntl(file, F_FULLFSYNC) == 0 { return 0 }"])
+    }
+
+    /// CryptoKit refuses a point of small order by itself, so no test of an
+    /// exchange shows that its result is looked at here too.
+    func testTheOneExchangeLooksAtWhatItGives() throws {
+        XCTAssertEqual(try lines(with: "sharedSecretFromKeyAgreement").count, 1)
+        XCTAssertEqual(try lines(with: "nonzero"), [
+            "SealedCrypto.swift: return try nonzero(shared)",
+            "SealedCrypto.swift: static func nonzero(_ shared: [UInt8]) throws -> [UInt8] {"
+        ])
+    }
+
     /// There is one machine, with the one checker of production, and every client gets it.
     func testTheLibraryKnowsNoOtherTrustThanProductions() throws {
         XCTAssertEqual(try lines(with: "SealedMachine("), ["SealedCall.swift: static let production = SealedMachine("])

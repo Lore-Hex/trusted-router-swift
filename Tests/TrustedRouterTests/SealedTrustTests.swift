@@ -151,6 +151,20 @@ final class SealedTrustTests: XCTestCase {
         }
     }
 
+    /// A host that sends one byte after the other never lets the timer between two of them run out.
+    func testAFetchEndsAfterItsTimeThoughItsHostKeepsSending() async throws {
+        let server = try listening { _ in
+            .slowly(Array("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".utf8), [UInt8](repeating: 49, count: 100), pause: 0.05)
+        }
+        // Without the limit of the session itself, so that only the fetch's own is left.
+        var fetcher = TrustFetcher(seconds: 0.5)
+        fetcher.configure = { $0.timeoutIntervalForResource = 3600 }
+        let begun = Date()
+        let answer = await fetcher.get(address(server), 100)
+        XCTAssertNil(answer.body)
+        XCTAssertTrue(0.5..<3 ~= Date().timeIntervalSince(begun), "\(Date().timeIntervalSince(begun))")
+    }
+
     func testAFetchThatEndsAfterItsTimeGivesNothingThoughItsTimerComesLate() async throws {
         for (took, isTaken) in [(10.0, true), (10.001, false)] {
             let table = TrustTable()
@@ -290,14 +304,16 @@ final class SealedTrustTests: XCTestCase {
         XCTAssertTrue(SealedMachine.production.checker as? ProductionSealingKeyChecker === ProductionSealingKeyChecker.shared)
     }
 
-    func testACancelledCheckEndsAsOne() async throws {
-        for url in [GCPJwksURI, hosts[1] + bundle] {
-            let table = table()
-            let checker = checker(table)
+    func testACancelledCheckEndsAsOneAndAsksForNothingMore() async throws {
+        let made = MadeRepository(trustRoot: Self.authority.trustedRoot())
+        for (url, count) in [(GCPJwksURI, 1), (hosts[1] + bundle, 5)] {
+            let table = table(made)
+            let checker = checker(table, metadata: made.root(1))
             table.before = { asked in
                 guard asked == url else { return }
                 // It ends as soon as the cancellation of the check reaches it.
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
+                table[url] = .nothing // as a fetch ends that was cancelled
             }
             let task = Task { try await self.check(checker) }
             while !table.fetched.contains(where: { $0.url == url }) { await Task.yield() }
@@ -306,6 +322,9 @@ final class SealedTrustTests: XCTestCase {
                 _ = try await task.value
                 XCTFail("not cancelled")
             } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+            // An update of the root would begin on its own.
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertEqual(table.fetched.count, count)
         }
     }
 
@@ -401,11 +420,20 @@ final class SealedTrustTests: XCTestCase {
         let cancelled = Task { try await self.check(checker) }
         while table.fetched.filter({ $0.url == hosts[1] + bundle }).count < 4 { await Task.yield() }
         while !table.fetched.contains(where: { $0.url == update + "timestamp.json" }) { await Task.yield() }
+        // Until each of them waits for the update.
+        try await Task.sleep(nanoseconds: 100_000_000)
         cancelled.cancel()
+        // It ends though the update does not, which waits until the gate opens.
+        let late = Task {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            isOpen.open()
+        }
         do {
             _ = try await cancelled.value
             XCTFail("not cancelled")
         } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertFalse(isOpen.hasOpened)
+        late.cancel()
         isOpen.open()
         for check in checks {
             let key = try await check.value
@@ -442,6 +470,12 @@ final class Gate: @unchecked Sendable {
             lock.unlock()
             if passes { continuation.resume() }
         }
+    }
+
+    var hasOpened: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isOpen
     }
 
     func open() {

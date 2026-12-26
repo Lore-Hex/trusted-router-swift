@@ -127,7 +127,7 @@ extension SealedCall {
         var pause: TimeInterval = 1
         var isFirst = isNew
         while true {
-            let received = try await ask(request)
+            let received = try await send(request)
             var answer: SealedHTTPAnswer?
             if case .answer(let given) = received { answer = given }
             switch try CreateAnswer(received, view) {

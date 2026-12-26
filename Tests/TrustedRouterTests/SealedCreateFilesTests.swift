@@ -89,6 +89,25 @@ final class SealedCreateFilesTests: XCTestCase {
         }
     }
 
+    func testAJobFileThatHasItsNameThoughTheSystemSaidNoKeepsItsBody() async throws {
+        let world = try SealedWorld(self)
+        let file = world.folder.file(main)
+        var calls = SealedFileCalls()
+        let name = calls.nameNew
+        // As a file system on a network can answer when it was asked twice.
+        calls.nameNew = { from, given in
+            let code = name(from, given)
+            guard given == file else { return code }
+            errno = EEXIST
+            return -1
+        }
+        await fileError("job_file_exists", file) { try await world.create(files: calls) }
+        XCTAssertEqual(world.gateway.asked, [keyPath])
+        XCTAssertEqual(world.folder.names, [bodyFile, main], "the two are a job")
+        let state = try await world.resend().state
+        XCTAssertEqual(state, .accepted)
+    }
+
     // MARK: - Where the files are
 
     func testAPathThatGoesThroughALinkAndDotsNamesTheSameFolderForBothFiles() async throws {

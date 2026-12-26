@@ -43,18 +43,12 @@ struct SealedWriter {
         let present = fields.filter { field in
             !field.isOptional || given.contains { $0.isSame(as: field.name) }
         }
-        let fits: Bool
-        if anyOrder {
-            fits = given.allSatisfy { name in present.contains { name.isSame(as: $0.name) } }
-                && present.allSatisfy { field in given.contains { $0.isSame(as: field.name) } }
-        } else {
-            fits = given.count == present.count && zip(given, present).allSatisfy { $0.isSame(as: $1.name) }
-        }
-        guard fits else {
-            throw SealedFormatError("invalid_fields", "\(what) does not have exactly its fields in order")
-        }
+        let misfit = { SealedFormatError("invalid_fields", "\(what) does not have exactly its fields in order") }
+        let fits = anyOrder ? given.allSatisfy { name in present.contains { name.isSame(as: $0.name) } }
+            : given.count == present.count && zip(given, present).allSatisfy { $0.isSame(as: $1.name) }
+        guard fits else { throw misfit() }
         for (place, field) in present.enumerated() {
-            guard let member = value[field.name] else { throw SealedFormatError("invalid_fields", what) }
+            guard let member = value[field.name] else { throw misfit() }
             append((place == 0 ? "{\"" : ",\"") + field.name + "\":")
             try field.write(member, "\(what).\(field.name)", &self)
         }
@@ -354,13 +348,11 @@ struct SealedReturnedAnswer: Sendable, Equatable {
 }
 
 enum SealedAnswers {
-    /// An API answer: its size first when it has a limit, then its bytes, then ordinary JSON.
+    /// An API answer: its size first, then its bytes, then ordinary JSON. Without
+    /// a limit its size has been looked at already, where it came from.
     static func read(_ raw: [UInt8], limit: Int?, _ what: String) throws -> SealedValue {
         if let limit, raw.count > limit {
             throw SealedFormatError("too_large", "\(what) exceeds \(limit) bytes")
-        }
-        guard raw.count <= SealedJSON.maxText else {
-            throw SealedFormatError("too_large", "\(what) is larger than this library reads")
         }
         guard SealedJSON.isUTF8(raw) else { throw SealedFormatError("not_utf8", what) }
         guard !raw.starts(with: [0xEF, 0xBB, 0xBF]) else { throw SealedFormatError("byte_order_mark", what) }

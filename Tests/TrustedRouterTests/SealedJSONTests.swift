@@ -87,6 +87,15 @@ final class SealedJSONTests: XCTestCase {
         var out: [UInt8] = []
         SealedJSON.quote(text, ascii: true, to: &out)
         XCTAssertEqual(String(decoding: out, as: UTF8.self), #""a\ud83dz\ude00\ud83d\ude00\ud83d""#)
+        // An escape of half a pair stays one where a string may hold every other character.
+        out = []
+        SealedJSON.quote(text, ascii: false, to: &out)
+        XCTAssertEqual(String(decoding: out, as: UTF8.self), "\"a\\ud83dz\\ude00\u{1f600}\\ud83d\"")
+        // A first half beside something that is no second half.
+        for (escapes, shown) in [("\\ud83d\\u0041", "\u{fffd}A"), ("\\ud83d\\ue000", "\u{fffd}\u{e000}"),
+                                 ("\\ud83d\\ud83d", "\u{fffd}\u{fffd}"), ("\\ud83d\\uffff", "\u{fffd}\u{ffff}")] {
+            XCTAssertEqual(read("\"\(escapes)\"")?.value.string?.string, shown, escapes)
+        }
         // Two halves of different pairs are not the same name.
         XCTAssertEqual(read(#"{"\ud83d":1,"\ud83e":2}"#)?.repeatsAName, false)
     }
@@ -138,7 +147,7 @@ final class SealedJSONTests: XCTestCase {
         XCTAssertGreaterThan(valid, 10)
     }
 
-    func testDepthAndNumberOfValuesAreBounded() {
+    func testLengthDepthAndNumberOfValuesAreBounded() {
         let nested = { (depth: Int) in String(repeating: "[", count: depth) + "1" + String(repeating: "]", count: depth) }
         XCTAssertNotNil(read(nested(SealedJSON.maxDepth)))
         XCTAssertNil(read(nested(SealedJSON.maxDepth + 1)))
@@ -147,6 +156,9 @@ final class SealedJSONTests: XCTestCase {
         let list = Array("[1,[2],3]".utf8)
         XCTAssertNotNil(SealedJSON.read(list, maxValues: 5))
         XCTAssertNil(SealedJSON.read(list, maxValues: 4))
+        XCTAssertNotNil(SealedJSON.read(list, maxText: list.count))
+        XCTAssertNil(SealedJSON.read(list, maxText: list.count - 1))
+        XCTAssertEqual(SealedJSON.maxText, 536_870_912)
     }
 
     /// The deepest text that is read is turned into the public form, compared

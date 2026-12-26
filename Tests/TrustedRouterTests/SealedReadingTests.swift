@@ -507,28 +507,46 @@ final class SealedReadingTests: XCTestCase {
         }
     }
 
-    func testACancellationBetweenTwoResultsEndsTheSequenceBeforeTheNextAnswerIsOpened() async throws {
-        let world = try SealedWorld(self)
+    func testACancellationBetweenTwoResultsEndsTheSequence() async throws {
         let asked = SealedCounter()
-        let key = try KeptElsewhere { asked.next(); return $0 }
-        let (job, _) = try await world.given(ended: true, resultKey: key)
-        let over = Seen<Bool>()
-        let task = Task {
-            var iterator = job.results().makeAsyncIterator()
-            let first = try await iterator.next()
-            XCTAssertEqual(first?.index, 0)
-            withUnsafeCurrentTask { $0?.cancel() }
-            do {
-                _ = try await iterator.next()
-            } catch {
-                over.add(error is CancellationError)
+        for key in [nil, try KeptElsewhere { asked.next(); return $0 }] {
+            let world = try SealedWorld(self)
+            let (job, _) = try await world.given(ended: true, resultKey: key)
+            let over = Seen<Bool>()
+            let task = Task {
+                var iterator = job.results().makeAsyncIterator()
+                let first = try await iterator.next()
+                XCTAssertEqual(first?.index, 0)
+                withUnsafeCurrentTask { $0?.cancel() }
+                do {
+                    _ = try await iterator.next()
+                } catch {
+                    over.add(error is CancellationError)
+                }
+                let after = try await iterator.next()
+                over.add(after == nil)
             }
-            let after = try await iterator.next()
-            over.add(after == nil)
+            try await task.value
+            XCTAssertEqual(over.all, [true, true])
         }
-        try await task.value
-        XCTAssertEqual(over.all, [true, true])
+        // The key that is kept elsewhere was not asked for the second answer.
         XCTAssertEqual(asked.count, 1)
+    }
+
+    func testTheWorkOfACancelledCallIsToldToStop() async throws {
+        let (begun, told) = (Gate(), Seen<Bool>())
+        let task = Task {
+            try await unlessCancelled {
+                begun.open()
+                do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { told.add(true) }
+            }
+        }
+        await begun.wait()
+        task.cancel()
+        await assertCancelled { try await task.value }
+        // The work ends in its own time, a moment after the call.
+        for _ in 0..<600 where told.all.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(told.all, [true])
     }
 
     func testACancellationEndsTheWaitForAResultKeyThatIsKeptElsewhere() async throws {
@@ -556,7 +574,12 @@ final class SealedReadingTests: XCTestCase {
 
     func testAJobThatHasNotEndedHasNoResultsYet() async throws {
         let world = try SealedWorld(self)
-        let (job, _) = try await world.given()
+        let (job, batch) = try await world.given()
+        await readError("not_finished", .notFinished, "its status is in_progress") { try await self.all(job.results()) }
+        // Answers without the summary are not looked at.
+        var early = try world.gateway.running(batch)
+        early["results"] = .list(try world.gateway.answers(batch))
+        world.gateway.nextRead(early)
         await readError("not_finished", .notFinished, "its status is in_progress") { try await self.all(job.results()) }
     }
 
@@ -570,6 +593,8 @@ final class SealedReadingTests: XCTestCase {
         let running = Data(try world.gateway.running(batch).utf8)
         await refused("read_answer") { try await job.verify(running) }
         await refused("not_json") { try await job.verify(Data("no".utf8)) }
+        // By its size alone: the system gives zeros their memory only once they are read.
+        await refused("too_large") { try await job.verify(Data(count: SealedJSON.maxText + 1)) }
         let answers = try world.gateway.answers(batch)
         let without = Data(try world.gateway.finished(batch, answers: Array(answers.dropLast())).utf8)
         await assertCheck(2, "answer_set") { try await job.verify(without) }
@@ -759,11 +784,14 @@ final class SealedReadingTests: XCTestCase {
 
     func testNothingOfAJobOrAClientIsPrinted() async throws {
         let world = try SealedWorld(self)
-        let (job, _) = try await world.given(ended: true)
+        let (job, batch) = try await world.given(ended: true)
         guard case .seed(let seed) = try world.stored().holder else { return XCTFail("no seed") }
         let results = try await all(job.results())
         let batches = try world.batches()
         let hidden = [base64(seed), "\(seed)", unitCaller, "Hello.", "echo", "first"]
+        XCTAssertEqual("\(job)", "SealedBatchJob(id: \(batch.batchId))")
+        XCTAssertEqual("\(results[0])", "SealedBatchResult(index: 0, content not shown)")
+        for value in [job, results[0]] as [Any] { XCTAssertEqual(Mirror(reflecting: value).children.count, 0) }
         let values: [Any] = [job, batches, results[0], results, job.results(), job.results().makeAsyncIterator()]
         for value in values {
             var dumped = ""

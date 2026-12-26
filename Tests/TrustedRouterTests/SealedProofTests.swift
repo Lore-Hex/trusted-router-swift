@@ -108,6 +108,91 @@ final class SealedProofTests: XCTestCase {
 
     // MARK: - The certificate
 
+    func testDERIsReadInOneSpellingOnly() throws {
+        func content(_ bytes: [UInt8]) -> [UInt8]? {
+            (try? SealedDER.only(bytes[...], bytes.first ?? 0)).map { Array($0.content) }
+        }
+        let long = [UInt8](repeating: 7, count: 128)
+        XCTAssertEqual(content([4, 0]), [])
+        XCTAssertEqual(content([4, 2, 8, 9]), [8, 9])
+        XCTAssertEqual(content([4, 0x81, 128] + long), long)
+        for (name, bytes) in [
+            ("nothing", []), ("a tag alone", [4]), ("a tag of more than one byte", [0x3F, 2, 8, 9]),
+            ("too little content", [4, 3, 8, 9]), ("a byte after it", [4, 2, 8, 9, 0]),
+            ("a short length in the long form", [4, 0x81, 2, 8, 9]), ("a zero before a length", [4, 0x82, 0, 128] + long),
+            ("a length without an end", [0x30, 0x80, 4, 2, 8, 9, 0, 0]), ("a length that is cut", [4, 0x82, 1]),
+            ("a length of nine bytes", [4, 0x89, 1, 0, 0, 0, 0, 0, 0, 0, 128] + long),
+            ("the longest length of all", [4, 0xFF] + [UInt8](repeating: 0xFF, count: 127))
+        ] as [(String, [UInt8])] {
+            XCTAssertNil(content(bytes), name)
+        }
+        XCTAssertThrowsError(try SealedDER.only([4, 0], SealedDER.Tag.sequence))
+    }
+
+    func testATimeIsReadInOneSpellingOnly() throws {
+        func seconds(_ tag: UInt8, _ text: String) -> Int64? {
+            try? SealedDER.only(MadeDER.der(tag, Array(text.utf8))[...], tag).time()
+        }
+        let (short, long) = (SealedDER.Tag.utcTime, SealedDER.Tag.generalizedTime)
+        XCTAssertEqual(seconds(short, "700101000001Z"), 1)
+        XCTAssertEqual(seconds(short, "500101000000Z"), -631_152_000)
+        XCTAssertEqual(seconds(short, "491231235959Z"), 2_524_607_999)
+        XCTAssertEqual(seconds(long, "20500101000000Z"), 2_524_608_000)
+        for (tag, text) in [
+            (short, "7001010000Z"), (short, "700101000001"), (short, "700101000001+"), (short, "7001010000011Z"),
+            (short, "700101000001.5Z"), (short, "70010100000 Z"), (short, "20500101000000Z"), (short, "700101000060Z"),
+            (long, "20491231235959Z"), (long, "20500101000000"), (long, "20500101000000+"), (long, "20500101000000.5Z"),
+            (long, "205001010000001Z"), (long, "500101000000Z"), (4, "700101000001Z")
+        ] as [(UInt8, String)] {
+            XCTAssertNil(seconds(tag, text), text)
+        }
+    }
+
+    func testAKeyIsAWholePointOnOneOfTheTwoCurves() throws {
+        let (small, large) = (CurveSigner(), CurveSigner(.p384))
+        let (points, names) = ((Array(small.info.suffix(65)), Array(large.info.suffix(97))), ("1.2.840.10045.3.1.7", "1.3.132.0.34"))
+        func read(_ curve: String, _ point: [UInt8], algorithm: String = "1.2.840.10045.2.1") throws -> SealedCurveKey {
+            let info = MadeDER.sequence(
+                MadeDER.sequence(MadeDER.oid(algorithm), MadeDER.oid(curve)), MadeDER.der(3, [0] + point))
+            return try SealedCurveKey(try SealedDER.only(info[...], SealedDER.Tag.sequence))
+        }
+        XCTAssertEqual(try read(names.0, points.0).curve, .p256)
+        XCTAssertEqual(try read(names.1, points.1).curve, .p384)
+        XCTAssertEqual(try read(names.0, points.0).point, points.0)
+        for (name, run) in [
+            ("a point that is cut", { try read(names.0, points.0.dropLast()) }),
+            ("a point with a byte more", { try read(names.0, points.0 + [0]) }),
+            ("the other curve's point", { try read(names.0, points.1) }),
+            ("the other curve's point again", { try read(names.1, points.0) }),
+            ("a point that says its sign too", { try read(names.0, [6 | points.0[64] & 1] + points.0.dropFirst()) }),
+            ("a point without its form", { try read(names.1, [0] + points.1.dropFirst()) }),
+            ("a third curve", { try read("1.3.132.0.10", points.0) }),
+            ("another algorithm", { try read(names.0, points.0, algorithm: "1.3.132.1.12") })
+        ] as [(String, () throws -> SealedCurveKey)] {
+            XCTAssertThrowsError(try run(), name) { XCTAssertEqual(($0 as? SealedProofFailure)?.rule, Self.kind, name) }
+        }
+        // A point that is not on the curve is found out when it is used.
+        let off = try read(names.0, [4] + [UInt8](repeating: 1, count: 64))
+        XCTAssertFalse(try off.signed([1], small.sign([1])[...], .sha256))
+    }
+
+    func testASignatureIsReadInOneSpellingOnly() throws {
+        func number(_ bytes: [UInt8]) -> [UInt8] { MadeDER.der(2, bytes) }
+        let good = MadeDER.sequence(number([5]), number([0, 0x80]))
+        XCTAssertTrue(SealedCurveKey.isSignature(good[...]))
+        for (name, bytes) in [
+            ("a byte after it", good + [0]), ("one number", MadeDER.sequence(number([5]))),
+            ("a third number", MadeDER.sequence(number([5]), number([6]), number([7]))),
+            ("a zero before a number", MadeDER.sequence(number([0, 5]), number([6]))),
+            ("a second number below zero", MadeDER.sequence(number([5]), number([0x80]))),
+            ("an empty number", MadeDER.sequence(number([]), number([6]))),
+            ("a set", MadeDER.der(0x31, number([5]), number([6]))),
+            ("other values", MadeDER.sequence(MadeDER.octets([5]), number([6]))), ("nothing", [])
+        ] as [(String, [UInt8])] {
+            XCTAssertFalse(SealedCurveKey.isSignature(bytes[...]), name)
+        }
+    }
+
     func testACertificateInAnotherSpellingOrForm() throws {
         // What the log saw has to be the changed certificate too, so each change is made before it signs.
         try check([
@@ -221,6 +306,12 @@ final class SealedProofTests: XCTestCase {
             ("an intermediate that is no authority", Self.above, { $0[constraints] = MadeDER.sequence() }, nothing),
             ("an intermediate that says nothing", Self.above, { $0[constraints] = nil }, nothing),
             ("constraints that are not critical", Self.above, { $0.setCritical(constraints, false) }, nothing),
+            ("a limit without the word that it is an authority", Self.form, {
+                $0[constraints] = MadeDER.sequence([2, 1, 0])
+            }, nothing),
+            ("a limit of three bytes", Self.form, nothing, {
+                $0[constraints] = MadeDER.sequence(MadeDER.yes, [2, 3, 1, 0, 0])
+            }),
             ("an intermediate that may not sign certificates", Self.above, {
                 $0[CertificateParts.keyUsage] = [3, 2, 1, 2]
             }, nothing),
@@ -308,6 +399,13 @@ final class SealedProofTests: XCTestCase {
         XCTAssertEqual(try broken(authority.pair(list), by: chain(authority, [1, 0])), Self.authorities)
         // Certificates that do not lead to the last one.
         XCTAssertEqual(try broken(authority.pair(list), by: chain(authority, [1])), Self.authorities)
+        // The signer's own certificate as the anchor: nobody vouched for it.
+        let pair = authority.pair(list)
+        let own = SealedJSON.read(pair.bundle)!.value["verificationMaterial"]!["certificate"]!["rawBytes"]!.string!.string
+        let alone = try authority.parsedRoot {
+            $0["certificateAuthorities"]![0]["certChain"]!["certificates"] = [["rawBytes": .text(own)]]
+        }
+        XCTAssertEqual(try broken(pair, by: alone), Self.authorities)
         // An anchor has to be valid at the log time and to be allowed to sign, like the others.
         for (rule, edit) in [
             (Self.time, { $0.notAfter = MadeDER.time(unitNow - 1) }),
@@ -351,6 +449,9 @@ final class SealedProofTests: XCTestCase {
             }),
             ("of another key under the log's id", Self.timestamp, { $0.timestamp = { $0.log = stranger } }),
             ("of version 2", Self.timestamp, { $0.timestamp = { $0.version = 1 } }),
+            // The two lengths of 2 bytes, the version, the log's id: neither of those two is signed.
+            ("of version 2 in its spelling alone", Self.timestamp, { $0.timestamps = { $0[4] = 1 } }),
+            ("under another log's id, though a known log signed it", Self.timestamp, { $0.timestamps = { $0[5] ^= 1 } }),
             ("with another algorithm", Self.timestamp, { $0.timestamp = { $0.algorithms = [5, 3] } }),
             ("with extensions that the log signed", nil, { $0.timestamp = { $0.extensions = [1, 2, 3] } }),
             ("of a time that no root names", Self.timestamp, { $0.timestamp = { $0.milliseconds = .max } }),
@@ -466,6 +567,9 @@ final class SealedProofTests: XCTestCase {
             ("signed twice", Self.head, {
                 $0.note = { $0 += signature(log, headOnly($0), id) }
             }),
+            ("a line that is not signed in place of the empty one", Self.head, {
+                $0.note = { $0 = $0.replacingOccurrences(of: "\n\n", with: "\nunit\n") }
+            }),
             ("no signature", Self.head, { $0.note = { $0 = headOnly($0) + "\n" } }),
             ("no line feed at its end", Self.head, { $0.note = { $0.removeLast() } }),
             ("text after it", Self.head, { $0.note = { $0 += "x" } }),
@@ -484,6 +588,11 @@ final class SealedProofTests: XCTestCase {
                     try SealedLogEntry.root(of: leaves[place], at: Int64(place), in: Int64(size), hashes), top)
                 XCTAssertNil(try SealedLogEntry.root(
                     of: leaves[place], at: Int64(place), in: Int64(size), hashes + [sha([1])]))
+                // A place beyond the tree can have the same way up as one in it.
+                for beyond in [size, 2 * size, 16, 32, 64] where place + beyond >= size {
+                    XCTAssertNil(try SealedLogEntry.root(
+                        of: leaves[place], at: Int64(place + beyond), in: Int64(size), hashes))
+                }
                 if !hashes.isEmpty {
                     XCTAssertNil(try SealedLogEntry.root(
                         of: leaves[place], at: Int64(place), in: Int64(size), Array(hashes.dropLast())))
@@ -529,6 +638,12 @@ final class SealedProofTests: XCTestCase {
                     .joined(separator: "\n")
             }),
             ("a public key", Self.about, recorded { $0.replacingOccurrences(of: "CERTIFICATE", with: "PUBLIC KEY") }),
+            ("another label in the first line", Self.about, recorded {
+                $0.replacingOccurrences(of: "BEGIN CERTIFICATE", with: "BEGIN PUBLIC KEY")
+            }),
+            ("another label in the last line", Self.about, recorded {
+                $0.replacingOccurrences(of: "END CERTIFICATE", with: "END PUBLIC KEY")
+            }),
             ("no certificate", Self.about, { $0.body = { $0["spec"]!["signature"]!["publicKey"] = nil } }),
             ("a member given twice", Self.entryForm, {
                 $0.bodyBytes = { $0 = Array("{\"kind\":\"hashedrekord\",".utf8) + $0.dropFirst() }
@@ -543,7 +658,11 @@ final class SealedProofTests: XCTestCase {
         let raw = list
         try check([
             ("a signature over other bytes", Self.signature, { $0.covered = raw + [32] }),
-            ("a signature by a key on the other curve", Self.signature, { $0.signer = CurveSigner(.p384) })
+            ("a signature by a key on the other curve", Self.signature, { $0.signer = CurveSigner(.p384) }),
+            ("the same, with the hash that is taken", Self.signature, {
+                $0.signer = CurveSigner(.p384)
+                $0.sign = { $0.signWithTheOtherHash($1) }
+            })
         ])
         // The bundle of one list, beside another one.
         let bundle = authority.bundle(raw) { $0.bundle = { $0["messageSignature"]!["messageDigest"] = nil } }.utf8

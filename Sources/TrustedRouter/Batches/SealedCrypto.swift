@@ -46,8 +46,8 @@ enum SealedCrypto {
         }
     }
 
-    /// The exchange of two halves. An all-zero result, which a point of small
-    /// order gives, is refused.
+    /// The exchange of two halves, each of which has 32 bytes or is refused. An
+    /// all-zero result, which a point of small order gives, is refused too.
     static func x25519(_ privateHalf: [UInt8], _ publicHalf: [UInt8]) throws -> [UInt8] {
         do {
             let secret = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: privateHalf)
@@ -71,8 +71,8 @@ enum SealedCrypto {
     }
 
     static func open(_ sealed: [UInt8], key: [UInt8], nonce: [UInt8], aad: [UInt8]) throws -> [UInt8] {
-        guard sealed.count >= SealedHPKE.tag else { throw SealedCryptoFailure() }
         do {
+            // The platform refuses a tag that is too short.
             let box = try AES.GCM.SealedBox(
                 nonce: AES.GCM.Nonce(data: nonce), ciphertext: sealed.dropLast(SealedHPKE.tag),
                 tag: sealed.suffix(SealedHPKE.tag))

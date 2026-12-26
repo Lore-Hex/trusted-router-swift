@@ -182,7 +182,7 @@ extension SealedCall {
 
     /// `GET /sealing-key` and the check of the answer.
     private func checkedKey() async throws -> CheckedSealingKey {
-        let received = try await ask(SealedRequest(
+        let received = try await send(SealedRequest(
             path: "/sealing-key", isAnonymous: true, limit: SealedLimits.envelope))
         let got: String
         switch received {

@@ -76,19 +76,13 @@ struct SealedCreateFrame: Sendable {
     }
 
     /// The body up to its first request.
-    private func beginning(enc: [UInt8]) throws -> [UInt8] {
-        guard enc.count == header.suite.encapsulation else {
-            throw SealedFormatError.invalidValue("enc does not have its suite's length")
-        }
+    private func beginning(enc: [UInt8]) -> [UInt8] {
         // Every text was checked by the header, so none needs an escape.
         let result = "{\"suite\":\"\(header.resultSuite.rawValue)\""
             + ",\"public_key\":\"\(SealedBytes.base64(header.resultPublic))\"}"
         let seal = "{\"v\":1,\"suite\":\"\(header.suite.rawValue)\",\"key_id\":\"\(header.keyId)\""
             + ",\"enc\":\"\(SealedBytes.base64(enc))\",\"seal_id\":\"\(SealedBytes.hex(header.sealId))\""
             + ",\"result_key\":\(result),\"count\":\(header.count)}"
-        guard seal.utf8.count <= SealedSchema.sealBlock.limit else {
-            throw SealedFormatError("too_large", "seal exceeds \(SealedSchema.sealBlock.limit) bytes")
-        }
         return SealedBytes.utf8("{\"endpoint\":\"\(header.endpoint)\",\"model\":\"\(header.model)\",\"seal\":" + seal
             + (pool.map { ",\"pool\":" + $0.json } ?? "") + ",\"requests\":[")
     }
@@ -100,8 +94,8 @@ struct SealedCreateFrame: Sendable {
 
     /// Of requests of these sizes, before they are sealed, how many fit in a
     /// body, from the first. Every encapsulation has the same length.
-    func fitting(_ sizes: [Int], limit: Int = SealedLimits.body) throws -> Int {
-        var used = try beginning(enc: [UInt8](repeating: 0, count: header.suite.encapsulation)).count + 2
+    func fitting(_ sizes: [Int], limit: Int = SealedLimits.body) -> Int {
+        var used = beginning(enc: [UInt8](repeating: 0, count: header.suite.encapsulation)).count + 2
         for (index, size) in sizes.enumerated() {
             guard size <= limit else { return index }
             used += Self.size(ofCiphertext: size + SealedHPKE.tag, at: index)
@@ -113,7 +107,8 @@ struct SealedCreateFrame: Sendable {
     /// The batch's id and its body, from the encapsulation and each request's
     /// ciphertext, which `sealed` gives in order.
     func body(enc: [UInt8], sealed: (Int) throws -> [UInt8]) throws -> (batchId: String, body: [UInt8]) {
-        var body = try beginning(enc: enc)
+        let batchId = try SealedMessages.batchId(header: info, enc: enc)
+        var body = beginning(enc: enc)
         for index in 0..<header.count {
             let ciphertext = try sealed(index)
             guard ciphertext.count >= SealedLimits.ciphertext,
@@ -125,7 +120,7 @@ struct SealedCreateFrame: Sendable {
             body.append(UInt8(ascii: "\""))
         }
         body += "]}".utf8
-        return (try SealedMessages.batchId(header: info, enc: enc), body)
+        return (batchId, body)
     }
 }
 

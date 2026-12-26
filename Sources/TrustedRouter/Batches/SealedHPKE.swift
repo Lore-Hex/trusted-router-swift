@@ -37,7 +37,6 @@ enum SealedHPKE {
     }
 
     static func decapsulate(_ enc: [UInt8], privateHalf: [UInt8]) throws -> [UInt8] {
-        guard enc.count == 32 else { throw SealedCryptoFailure() }
         let exchange = try SealedCrypto.x25519(privateHalf, enc)
         return try shared(exchange, enc: enc, recipient: try SealedCrypto.x25519Public(privateHalf))
     }
@@ -45,7 +44,6 @@ enum SealedHPKE {
     /// A trial exchange. Any private half serves: only a point of small order
     /// gives the all-zero result that the exchange refuses.
     static func checkPublicHalf(_ recipient: [UInt8]) throws {
-        guard recipient.count == 32 else { throw SealedCryptoFailure() }
         _ = try SealedCrypto.x25519([UInt8](repeating: 1, count: 32), recipient)
     }
 
@@ -77,7 +75,6 @@ enum SealedHPKE {
 
     /// Opens the one message of a context whose shared secret is known.
     static func open(shared: [UInt8], info: [UInt8], aad: [UInt8], _ ciphertext: [UInt8]) throws -> [UInt8] {
-        guard ciphertext.count >= tag else { throw SealedCryptoFailure() }
         let schedule = try schedule(shared: shared, info: info)
         return try SealedCrypto.open(ciphertext, key: schedule.key, nonce: try nonce(schedule.baseNonce, 0), aad: aad)
     }
@@ -100,7 +97,6 @@ struct SealedSender: ContentNotShown {
     /// with one seed would share a key, so nothing in the library calls this one
     /// but the initializer above, and nothing outside the module can.
     init(recipient: [UInt8], info: [UInt8], ephemeralSeedForTests seed: [UInt8]) throws {
-        guard recipient.count == 32 else { throw SealedCryptoFailure() }
         let ephemeral = try SealedHPKE.privateHalf(seed: seed)
         enc = try SealedCrypto.x25519Public(ephemeral)
         schedule = try SealedHPKE.senderSchedule(ephemeral: ephemeral, enc: enc, recipient: recipient, info: info)

@@ -31,7 +31,8 @@ final class SealedFormatTests: XCTestCase {
              ["", String(repeating: "0", count: 31), String(repeating: "0", count: 33), String(repeating: "A", count: 32),
               String(repeating: "g", count: 32)]),
             ("a batch id", { try SealedForm.batchId($0) }, [id, poolId],
-             ["", String(id.dropLast()), id + "0", "x" + id, id.uppercased(),
+             ["", String(id.dropLast()), id + "0", "x" + id, id.uppercased(), "batch_" + id.dropFirst(6).uppercased(),
+              poolId.dropLast() + "g",
               id.replacingOccurrences(of: "_", with: "_other_"), "batch_", "batch_pool_"])
         ] as [(String, (String) throws -> String, [String], [String])] {
             for value in right { XCTAssertEqual(try read(value), value, name) }
@@ -51,7 +52,9 @@ final class SealedFormatTests: XCTestCase {
                 .replacingOccurrences(of: "=", with: "")
             XCTAssertEqual(SealedBytes.unbase64url(url.utf8.map { $0 }[...]), count == 0 ? nil : bytes)
         }
-        for text in ["YQ==", "YR", "Y", "Y+", "Y/", "YQ ", "YQ\n", "Y\u{e9}"] {
+        // The other alphabet's letters, where nothing else is wrong.
+        XCTAssertEqual(SealedBytes.unbase64url(Array("-_-_".utf8)[...]), SealedBytes.unbase64("+/+/"))
+        for text in ["YQ==", "YR", "Y", "Y+", "Y/", "YQ ", "YQ\n", "Y\u{e9}", "+/+/", "-/-/", "+_+_"] {
             XCTAssertNil(SealedBytes.unbase64url(Array(text.utf8)[...]), text)
         }
         XCTAssertEqual(SealedBytes.unhex("00ff10".utf8), [0, 255, 16])
@@ -227,6 +230,8 @@ final class SealedFormatTests: XCTestCase {
              try changed(answer, member: "enc", "\"\(SealedBytes.base64([UInt8](repeating: 0, count: 33)))\""), "wrong length"),
             ("a signature of 63 bytes", .returnedAnswer,
              try changed(answer, member: "sig", "\"\(SealedBytes.base64([UInt8](repeating: 0, count: 63)))\""), "wrong length"),
+            ("a signature of 65 bytes", .returnedAnswer,
+             try changed(answer, member: "sig", "\"\(SealedBytes.base64([UInt8](repeating: 0, count: 65)))\""), "wrong length"),
             ("a ciphertext of its tag alone", .returnedAnswer,
              try changed(answer, member: "ciphertext", "\"\(SealedBytes.base64([UInt8](repeating: 0, count: 16)))\""), "wrong length")
         ] as [(String, SealedSchema, String, String)] {
@@ -249,6 +254,26 @@ final class SealedFormatTests: XCTestCase {
         for (from, to) in [("\"v\":1", "\"v\":1.0"), ("\"v\":1", "\"v\":1e0"), ("\"failed\":1", "\"failed\":-0"),
                            ("\"v\":1,", "\"v\":1, "), ("\"completed\":", "\"\\u0063ompleted\":")] {
             refuses("not_one_spelling", "", to) { try read(changed(summary, from, to)) }
+        }
+    }
+
+    /// An answer of the API may give an object's members in any order, but the ones that it has and no others.
+    func testAnObjectOfAnAnswerHasItsMembersInAnyOrder() throws {
+        let rebuilt = { (text: String) in
+            try SealedSchema.returnedAnswer.rebuild(try XCTUnwrap(SealedJSON.read(Array(text.utf8))).value)
+        }
+        let read = try XCTUnwrap(SealedJSON.read(Array(answer.utf8))).value
+        let members = read.names.map { "\"\($0.string)\":" + String(decoding: read.spelling(of: $0.string)!, as: UTF8.self) }
+        let object = { (members: [String]) in "{ " + members.joined(separator: " , ") + " }" }
+        XCTAssertEqual(members.count, 5)
+        XCTAssertEqual(try rebuilt(object(members.reversed())), Array(answer.utf8))
+        // Of a member given twice the last counts.
+        XCTAssertEqual(try rebuilt(object(["\"index\":\"x\""] + members)), Array(answer.utf8))
+        refuses("invalid_fields") { try rebuilt(object(members + ["\"note\":1"])) }
+        for place in members.indices {
+            var fewer = members
+            fewer.remove(at: place)
+            refuses("invalid_fields", "", members[place]) { try rebuilt(object(fewer)) }
         }
     }
 
@@ -366,9 +391,9 @@ final class SealedFormatTests: XCTestCase {
         let frame = try SealedCreateFrame(header, pool: nil)
         // The whole body and its parts have the size that is counted before anything is sealed.
         let sizes = body.requests.map { $0.count - SealedHPKE.tag }
-        XCTAssertEqual(try frame.fitting(sizes, limit: Self.create.utf8.count), 3)
-        XCTAssertEqual(try frame.fitting(sizes, limit: Self.create.utf8.count - 1), 2)
-        XCTAssertEqual(try frame.fitting([.max], limit: SealedLimits.body), 0)
+        XCTAssertEqual(frame.fitting(sizes, limit: Self.create.utf8.count), 3)
+        XCTAssertEqual(frame.fitting(sizes, limit: Self.create.utf8.count - 1), 2)
+        XCTAssertEqual(frame.fitting([.max], limit: SealedLimits.body), 0)
         header.pool = SealedPoolTerms(maxPrice: "1", finishWithin: "1h", onDeadline: nil, minPrivacy: nil)
         refuses("invalid_value", "pool") { try SealedCreateFrame(header, pool: nil) }
         #if canImport(CryptoKit)

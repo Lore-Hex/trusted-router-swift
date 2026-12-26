@@ -257,12 +257,14 @@ struct SealedFiles: Sendable {
         private var descriptor: Int32?
 
         init(_ files: SealedFiles, _ file: String, shown: String) throws {
+            let name = SealedFiles.temporaryName(file)
+            let opened = files.calls.open(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
+            // Without an object nothing is removed: what has this name is someone else's.
+            guard opened >= 0 else { throw SealedFiles.systemError() }
             self.files = files
             self.file = file
             self.shown = shown
-            temporary = SealedFiles.temporaryName(file)
-            let opened = files.calls.open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
-            guard opened >= 0 else { throw SealedFiles.systemError() }
+            temporary = name
             descriptor = opened
         }
 

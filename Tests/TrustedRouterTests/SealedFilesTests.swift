@@ -150,6 +150,32 @@ final class SealedFilesTests: XCTestCase {
         XCTAssertEqual(folder.names, ["orders"], "a file that nobody holds any more is gone")
     }
 
+    func testWhatHasThePrivateNameAlreadyIsNeitherWrittenNorRemoved() throws {
+        let folder = try SealedFolder(self)
+        try folder.write("other", "mine")
+        for make in [{ symlink(folder.file("other"), $0) }, { link(folder.file("other"), $0) }]
+            as [@Sendable (String) -> Int32] {
+            var files = SealedFiles()
+            let open = files.calls.open
+            files.calls.open = { path, flags in
+                if flags & O_CREAT != 0 { XCTAssertEqual(make(path), 0) }
+                return open(path, flags)
+            }
+            assertSystemError(.EEXIST) { try writeNew(try folder.place("orders.json"), "first", with: files) }
+            XCTAssertEqual(try folder.read("other"), "mine")
+            let left = folder.names.filter { $0 != "other" }
+            XCTAssertEqual(left.count, 1)
+            for name in left { unlink(folder.file(name)) }
+        }
+    }
+
+    /// Whether data is on the disk itself no test can see, only that a failure is told.
+    func testASyncThatFailsSaysSo() {
+        errno = 0
+        XCTAssertEqual(SealedFileCalls().sync(-1), -1)
+        XCTAssertEqual(errno, EBADF)
+    }
+
     func testAFileThatCannotBeSyncedGetsNoName() throws {
         let folder = try SealedFolder(self)
         var files = SealedFiles()
@@ -259,7 +285,8 @@ final class SealedFilesTests: XCTestCase {
         // The file changes while it is read.
         try folder.write("orders", "12345")
         files = SealedFiles()
-        for longer in ["123456", "1234", "54321"] {
+        // The last one is as long as what is there then.
+        for longer in ["123456", "1234", "5432"] {
             let changed = SealedCounter()
             files.calls.read = { descriptor, buffer, count in
                 if changed.next() == 0 {
@@ -272,6 +299,25 @@ final class SealedFilesTests: XCTestCase {
             XCTAssertEqual(kind(file, with: files), "unfit", longer)
             XCTAssertEqual(kind(file, with: files), longer)
         }
+        // The file stays, and the system gives less of it than there is.
+        let ended = SealedCounter()
+        files.calls.read = { descriptor, buffer, _ in ended.next() == 0 ? read(descriptor, buffer, 2) : 0 }
+        XCTAssertEqual(kind(file, with: files), "unfit")
+    }
+
+    /// Another look at the file stands behind each of these flags of a reading, so only the call shows them.
+    func testAFileIsReadWithoutFollowingALinkOrWaiting() throws {
+        let folder = try SealedFolder(self)
+        try folder.write("orders", "12345")
+        let given = Seen<Int32>()
+        var files = SealedFiles()
+        let open = files.calls.open
+        files.calls.open = { path, flags in
+            given.add(flags)
+            return open(path, flags)
+        }
+        XCTAssertEqual(kind(folder.file("orders"), with: files), "12345")
+        XCTAssertEqual(given.all, [O_RDONLY | O_NOFOLLOW | O_NONBLOCK])
     }
 
     // MARK: - Cleaning up

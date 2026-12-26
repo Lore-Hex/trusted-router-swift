@@ -68,6 +68,7 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
     /// call this again on the same job.
     ///
     /// - Parameter timeout: Seconds within which another read may start.
+    @discardableResult
     public func wait(timeout: TimeInterval) async throws -> SealedBatchStatus {
         try await call(timeout).wait(place, id, history)
     }
@@ -90,7 +91,10 @@ public final class SealedBatchJob: Sendable, CustomStringConvertible, CustomDebu
     /// that you saved as it came: the signed summary, one answer for every
     /// request, and each answer's signature. Nothing is opened.
     public func verify(_ saved: Data) async throws -> SealedBatchSummary {
-        try SealedCall.verify(Array(saved), place, id, files)
+        guard saved.count <= SealedJSON.maxText else {
+            throw SealedFormatError("too_large", "the saved answer is larger than this library reads")
+        }
+        return try SealedCall.verify(Array(saved), place, id, files)
     }
 
     /// The job's id. Nothing of its file is shown.

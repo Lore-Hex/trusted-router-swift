@@ -93,8 +93,14 @@ final class SealedTransportTests: XCTestCase {
         for baseUrl in ["http://name@127.0.0.1:\(server.port)/v1", "http://a:b@127.0.0.1:\(server.port)",
                         "ftp://127.0.0.1:\(server.port)/v1"] {
             for request in [create, read, anonymous] {
-                let text = failure(try await client(baseUrl).sendSealed(request))?.text
-                XCTAssertEqual(text, "a URL that is not http or https, or that holds user information")
+                let client = try client(baseUrl)
+                // Not for as long as the system would try.
+                guard let received = try await within(5, { try await client.sendSealed(request) }) else {
+                    XCTFail("asked: \(baseUrl)")
+                    continue
+                }
+                XCTAssertEqual(
+                    failure(received)?.text, "a URL that is not http or https, or that holds user information")
             }
         }
         await refused("invalid_argument") { try await self.client("http://[/v1").sendSealed(self.read) }
@@ -169,6 +175,34 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 3)
     }
 
+    /// What a session would do for the other demands (with the user's ticket for a network, say) is not asked for.
+    func testOnlyTheServersCertificateIsLeftToTheSystem() throws {
+        final class Sender: NSObject, URLAuthenticationChallengeSender {
+            func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+            func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+            func cancel(_ challenge: URLAuthenticationChallenge) {}
+        }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: try XCTUnwrap(URL(string: "http://127.0.0.1/")))
+        for method in [NSURLAuthenticationMethodServerTrust, NSURLAuthenticationMethodClientCertificate,
+                       NSURLAuthenticationMethodNegotiate, NSURLAuthenticationMethodNTLM,
+                       NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest] {
+            let challenge = URLAuthenticationChallenge(
+                protectionSpace: URLProtectionSpace(
+                    host: "127.0.0.1", port: 443, protocol: "https", realm: nil, authenticationMethod: method),
+                proposedCredential: URLCredential(user: "unit", password: "unit", persistence: .none),
+                previousFailureCount: 0, failureResponse: nil, error: nil, sender: Sender())
+            var given: [URLSession.AuthChallengeDisposition] = []
+            SealedExchange(limit: 1, reads: .every).urlSession(session, task: task, didReceive: challenge) { way, credential in
+                given.append(way)
+                XCTAssertNil(credential)
+            }
+            let isTrust = method == NSURLAuthenticationMethodServerTrust
+            XCTAssertEqual(given, [isTrust ? .performDefaultHandling : .cancelAuthenticationChallenge], method)
+        }
+    }
+
     // MARK: - What comes back
 
     func testABodyIsReadNoFurtherThanItsLimit() async throws {
@@ -207,6 +241,11 @@ final class SealedTransportTests: XCTestCase {
         let client = try client("http://127.0.0.1:\(server.port)/v1")
         let failed = failure(try await client.sendSealed(anonymous))
         XCTAssertEqual(failed?.undecoded, true)
+        // The system has two codes for it.
+        for code in [URLError.Code.cannotDecodeRawData, .cannotDecodeContentData] {
+            XCTAssertTrue(SealedFailure.isUndecoded(URLError(code)))
+        }
+        XCTAssertFalse(SealedFailure.isUndecoded(URLError(.cannotParseResponse)))
     }
 
     func testTheHintForTheNextRequestIsBounded() async throws {
@@ -233,6 +272,18 @@ final class SealedTransportTests: XCTestCase {
         XCTAssertEqual(text, "URLError -1004, no connection")
     }
 
+    func testACallThatWasCancelledBeforeSendsNothing() async throws {
+        let server = try listening { _ in LoopbackServer.answer("200 OK") }
+        let client = try client("http://127.0.0.1:\(server.port)/v1")
+        let request = read
+        await cancelling {
+            while !Task.isCancelled { await Task.yield() }
+            return try await client.sendSealed(request)
+        } when: { cancel in Task { cancel() } }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(server.requests.count, 0)
+    }
+
     func testACancelledCallEndsAtOnceAndClosesItsConnection() async throws {
         let server = try listening { _ in .silence }
         let client = try client("http://127.0.0.1:\(server.port)/v1")
@@ -248,6 +299,8 @@ final class SealedTransportTests: XCTestCase {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
         XCTAssertLessThan(Date().timeIntervalSince(begun), 2)
+        for _ in 0..<500 where server.open > 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(server.open, 0)
     }
 
     func testNoAnswerAboutABatchIsLeftInACache() async throws {
@@ -262,6 +315,15 @@ final class SealedTransportTests: XCTestCase {
         for _ in 0..<2 { _ = try await client.sendSealed(read) }
         XCTAssertEqual(server.requests.count, 2)
         XCTAssertEqual(cache.currentMemoryUsage, 0)
+        // What something else left there is not taken for an answer.
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)\(read.path)"))
+        let old = try XCTUnwrap(HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Cache-Control": "public, max-age=3600"]))
+        cache.storeCachedResponse(CachedURLResponse(response: old, data: Data("old".utf8)), for: URLRequest(url: url))
+        XCTAssertNotNil(cache.cachedResponse(for: URLRequest(url: url)))
+        let fresh = answer(try await client.sendSealed(read))
+        XCTAssertEqual(fresh?.body, Array("{}".utf8))
+        XCTAssertEqual(server.requests.count, 3)
     }
 }
 #endif

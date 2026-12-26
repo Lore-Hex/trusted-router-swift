@@ -50,7 +50,8 @@ struct SealedHeader: Sendable, Equatable {
         guard resultPublic.count == resultSuite.publicKey else {
             throw SealedFormatError.invalidValue("the result key does not have its suite's length")
         }
-        let header = SealedBytes.canonical(
+        // With every field at its limit this is shorter than `SealedLimits.header`.
+        return SealedBytes.canonical(
             "header",
             SealedBytes.u64(1),
             SealedBytes.utf8(suite.rawValue),
@@ -63,8 +64,6 @@ struct SealedHeader: Sendable, Equatable {
             SealedBytes.utf8(resultSuite.rawValue),
             resultPublic,
             try pool?.encoded() ?? [])
-        guard header.count <= SealedLimits.header else { throw SealedFormatError("header_too_large") }
-        return header
     }
 
     /// The canonical bytes back to their fields. Any other bytes are refused.

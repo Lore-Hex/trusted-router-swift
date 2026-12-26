@@ -173,7 +173,7 @@ final class SealedVectorTests: XCTestCase {
         guard recipient["suite"].text == SealedVectors.x25519 else { return }
         let frame = try SealedCreateFrame(parsed, pool: body.pool)
         XCTAssertEqual(frame.info, info)
-        XCTAssertEqual(try frame.fitting(requests.map { $0["plaintext"].utf8.count }), requests.count)
+        XCTAssertEqual(frame.fitting(requests.map { $0["plaintext"].utf8.count }), requests.count)
         var sender = try SealedSender(
             recipient: recipient["public_b64"].base64, info: frame.info,
             ephemeralSeedForTests: entry["sender_randomness"]["ikm_e_hex"].hex)

@@ -27,6 +27,8 @@ final class LoopbackServer: @unchecked Sendable {
         case answer([UInt8])
         /// The bytes, and then the end of the connection.
         case last([UInt8])
+        /// The first bytes at once, and then one after the other, with a pause before each.
+        case slowly([UInt8], [UInt8], pause: TimeInterval)
         case hangUp
         case silence
     }
@@ -151,6 +153,10 @@ final class LoopbackServer: @unchecked Sendable {
                 return connection.send(
                     content: Data(bytes), contentContext: .finalMessage, isComplete: true,
                     completion: .contentProcessed { _ in connection.cancel() })
+            case .slowly(let head, let body, let pause):
+                connection.send(content: Data(head), completion: .contentProcessed { _ in })
+                drip(connection, body[...], pause)
+                return read(connection, index, number + 1, rest)
             case .hangUp: return connection.cancel()
             case .silence: return read(connection, index, number + 1, rest)
             }
@@ -159,6 +165,14 @@ final class LoopbackServer: @unchecked Sendable {
             // The other side has closed.
             guard let data, error == nil, !isOver else { return connection.cancel() }
             self?.read(connection, index, number, held + Array(data))
+        }
+    }
+
+    private func drip(_ connection: NWConnection, _ bytes: ArraySlice<UInt8>, _ pause: TimeInterval) {
+        queue.asyncAfter(deadline: .now() + pause) { [weak self] in
+            guard let first = bytes.first, case .ready = connection.state else { return }
+            connection.send(content: Data([first]), completion: .contentProcessed { _ in })
+            self?.drip(connection, bytes.dropFirst(), pause)
         }
     }
 

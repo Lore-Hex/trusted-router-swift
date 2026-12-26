@@ -50,7 +50,9 @@ struct SealedCurveKey: Sendable, Equatable {
         return try SealedCrypto.ecdsa(Array(signature), signs: message, key: self, hash: hash)
     }
 
-    private static func isSignature(_ bytes: ArraySlice<UInt8>) -> Bool {
+    /// Two numbers in strict DER. The spelling is judged here too, so that it
+    /// does not depend on the platform's own reader.
+    static func isSignature(_ bytes: ArraySlice<UInt8>) -> Bool {
         guard var numbers = try? SealedDER.only(bytes, SealedDER.Tag.sequence).inside,
               (try? numbers.next(SealedDER.Tag.integer).unsigned()) != nil,
               (try? numbers.next(SealedDER.Tag.integer).unsigned()) != nil else { return false }

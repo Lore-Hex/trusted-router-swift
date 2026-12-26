@@ -382,6 +382,28 @@ final class SealedOutcomeTests: XCTestCase {
         assertKept(world)
     }
 
+    /// The system can send a request again by itself, and only its count tells.
+    func testAfterTwoSendingsOfOneRequestTheSameAnswerSettlesNothing() async throws {
+        for sendings in [1, 2] {
+            let world = try SealedWorld(self)
+            _ = try world.files(known: false)
+            let body = try world.folder.bytes(bodyFile)
+            let answer = refusing(400, "bad_request", param: "seal").body
+            let call = SealedCall(
+                machine: world.machine(), apiKey: unitCaller, send: { _ in
+                    .answer(SealedHTTPAnswer(status: 400, retryAfter: nil, body: Array(answer), sendings: sendings))
+                }, timeout: 0, resultKey: nil)
+            let (place, job) = (try world.folder.place(main), try world.stored())
+            let send = { try await call.sendCreate(place, job, body, isNew: true) }
+            if sendings == 1 {
+                await createError(
+                    "sealed_batches_not_taken", .notTaken, status: 400, as: SealedBatchesNotTakenError.self, send)
+            } else {
+                await uncertain("sealed_batches_not_taken", "another instance may have taken it", status: 400, send)
+            }
+        }
+    }
+
     func testAfterALostAnswerAGatewayThatDoesNotKnowTheSealBlockSettlesNothing() async throws {
         let world = try SealedWorld(self)
         world.gateway.nextCreate(lost, unknownSeal, unknownSeal)
@@ -474,11 +496,15 @@ final class SealedOutcomeTests: XCTestCase {
         unlink(world.folder.file(bodyFile))
         world.gateway.nextRead { _ in refusing(404, "not_found") }
         await uncertain("body_missing", "found nothing that the epoch signed") { try await world.resend() }
+        // The batch is in this answer, whose status says that it is none.
+        let running = try world.gateway.running(try XCTUnwrap(world.gateway.jobs.first))
+        world.gateway.nextRead { _ in replying(503, running) }
+        await uncertain("body_missing", "found nothing that the epoch signed") { try await world.resend() }
         XCTAssertEqual(try world.stored().state, .sealed)
         let job = try await world.resend()
         let state = try await job.state
         XCTAssertEqual(state, .accepted)
-        XCTAssertEqual(world.gateway.asked, [readPath(job.id), readPath(job.id)])
+        XCTAssertEqual(world.gateway.asked, [String](repeating: readPath(job.id), count: 3))
         XCTAssertNotNil(try world.stored().receipt)
     }
 

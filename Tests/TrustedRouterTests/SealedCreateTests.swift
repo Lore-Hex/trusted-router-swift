@@ -132,6 +132,34 @@ final class SealedCreateTests: XCTestCase {
         XCTAssertNil(sent.headers["x-api-key"])
     }
 
+    func testTelemetryHearsNothingOfAnEncryptedBatch() async throws {
+        let world = try SealedWorld(self)
+        var options = TrustedRouterOptions(
+            apiKey: unitCaller, baseUrl: "https://\(world.host)/v1", urlSession: StandInHosts.session(),
+            telemetry: true, telemetrySampleRate: 1)
+        options.telemetryURLSession = StandInHosts.session()
+        let client = try TrustedRouter(options: options)
+        let heard = try XCTUnwrap(client.telemetryReporterStore)
+        // An attempt that fails, one that is taken, the answers, and a create that ends with an error.
+        world.gateway.nextCreate { _ in refusing(503, "busy") }
+        let job = try await world.create(by: client)
+        world.gateway.end(try XCTUnwrap(world.gateway.jobs.first))
+        let results = try await all(job.results())
+        XCTAssertEqual(results.count, 3)
+        world.gateway.nextKey { _ in StandInAnswer(500) }
+        do {
+            try await world.create("second.sealed.json", by: client)
+            XCTFail("sealed without a key")
+        } catch {}
+        XCTAssertEqual(world.gateway.asked.count, 5)
+        XCTAssertNil(heard.existing())
+        for request in world.gateway.seen { XCTAssertNil(request.headers["x-tr-client"]) }
+        // It hears of the client's calls for one request.
+        _ = try? await client.chatCompletions(messages: [.user("Hello.")])
+        XCTAssertNotNil(heard.existing())
+        await client.shutdown()
+    }
+
     func testCustomIdsStayOutOfTheJobFileWhenTheyAreNotToBeKept() async throws {
         let world = try SealedWorld(self)
         try await world.create(keepCustomIds: false)

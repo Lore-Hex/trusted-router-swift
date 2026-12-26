@@ -64,7 +64,6 @@ extension TrustedRouter {
         var sent = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
         sent.httpMethod = request.method
         sent.httpBody = request.body.map { Data($0) }
-        sent.httpShouldHandleCookies = false
         for (name, value) in sealedHeaders(request) {
             sent.setValue(value, forHTTPHeaderField: name)
         }
@@ -117,7 +116,7 @@ final class SealedExchange: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var body: [UInt8] = []
     private var sendings = 1
 
-    private init(limit: Int, reads: Reads) {
+    init(limit: Int, reads: Reads) {
         self.limit = limit
         self.reads = reads
     }

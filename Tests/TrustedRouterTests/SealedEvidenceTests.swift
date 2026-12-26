@@ -192,6 +192,19 @@ final class SealedEvidenceTests: XCTestCase {
         for (name, reason, run) in cases { refused(2, reason, name, run) }
     }
 
+    /// The platform refuses some of these too, but the rule is this library's own.
+    func testTheExponentsThatAKeyMayHave() {
+        let taken: [[UInt8]] = [[3], [0, 3], [1, 0, 1], [0, 0, 1, 0, 1], [1, 0, 0, 0, 0, 0, 0, 1]]
+        for bytes in taken {
+            XCTAssertEqual(
+                SealedAttestation.exponent(SealedText(base64url(bytes))), Array(bytes.drop { $0 == 0 }), "\(bytes)")
+        }
+        // The longest two would be 1 and 257 if only their last 8 bytes counted.
+        let refused: [[UInt8]] = [[], [0], [1], [0, 1], [2], [1, 0, 0, 0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 0, 0, 1, 1]]
+        for bytes in refused { XCTAssertNil(SealedAttestation.exponent(SealedText(base64url(bytes))), "\(bytes)") }
+        for text in ["AQAB=", "AQ+B", "A", "AR"] { XCTAssertNil(SealedAttestation.exponent(SealedText(text)), text) }
+    }
+
     func testEachClaimIsReadAtItsPlace() {
         let now = self.now
         let cases: [(String, String, Edit)] = [
@@ -228,6 +241,9 @@ final class SealedEvidenceTests: XCTestCase {
             }),
             ("an image digest in upper case", "invalid_image_digest", {
                 $0["submods"]!["container"]!["image_digest"] = .text(unitImage.uppercased())
+            }),
+            ("an image digest by another hash", "invalid_image_digest", {
+                $0["submods"]!["container"]!["image_digest"] = .text("sha512:" + unitImage.dropFirst(7))
             }),
             ("no instance id", "missing_vm_identity", { $0["submods"]!["gce"]!["instance_id"] = nil }),
             ("an empty zone", "missing_vm_identity", { $0["submods"]!["gce"]!["zone"] = "" })
@@ -404,6 +420,17 @@ final class SealedEvidenceTests: XCTestCase {
             try choose { $0["epochs"]![0]["keys"]![0]["key_id"] = .text(String(repeating: "0", count: 32)) }
         }
         refused(3, "invalid_document") { try choose { $0["epochs"]![0]["keys"]![0]["public_key"] = "AAAA" } }
+        for length in [0, 31, 33, 64] {
+            // Its id is made from it, so that only its length is wrong.
+            let other = [UInt8](repeating: 7, count: length)
+            let id = try SealedMessages.keyId(.x25519, other)
+            refused(3, "invalid_document", "\(length) bytes") {
+                try choose {
+                    $0["epochs"]![0]["keys"]![0]["key_id"] = .text(id)
+                    $0["epochs"]![0]["keys"]![0]["public_key"] = .text(base64(other))
+                }
+            }
+        }
         // The first suite that the client names is used, up to a minute before the window ends.
         let key = try choose([.xwing, .x25519]) { [now] in
             $0["epochs"]![0]["seal_not_after"] = .number(now + 61)

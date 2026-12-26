@@ -54,7 +54,7 @@ struct SealedCall: Sendable, ContentNotShown {
     let machine: SealedMachine
     /// The client's API key, which a batch belongs to and goes with.
     let apiKey: String?
-    /// Sends a request once.
+    /// Sends a request once. For a call that was cancelled it sends nothing.
     let send: @Sendable (SealedRequest) async throws -> SealedReceived
     /// How long after the call began another request may start, in seconds.
     let timeout: TimeInterval
@@ -65,11 +65,6 @@ struct SealedCall: Sendable, ContentNotShown {
     static let longestWaitPause: TimeInterval = 60
 
     var files: SealedFiles { machine.files }
-
-    func ask(_ request: SealedRequest) async throws -> SealedReceived {
-        try Task.checkCancellation()
-        return try await send(request)
-    }
 
     // MARK: - The time of a call
 

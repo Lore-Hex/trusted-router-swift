@@ -126,9 +126,13 @@ final class BatchRequestTests: XCTestCase {
     }
 
     func testARequestIsWrittenNoFurtherThanABatchCanBe() throws {
-        // Each list holds the one before twice: written out, this would never end.
-        let grown = (0..<200).reduce("x" as Any) { inner, _ in [inner, inner] }
-        guard case .tooLong? = refusal(["v": grown]) else { return XCTFail("not refused") }
+        // Each list holds the one before twice: written out, this would never end. So another thread writes it.
+        let refused = expectation(description: "given up")
+        Thread.detachNewThread {
+            let grown = (0..<200).reduce("x" as Any) { inner, _ in [inner, inner] }
+            if case .refused(.tooLong) = BatchRequest(customId: "a", body: ["v": grown]).item { refused.fulfill() }
+        }
+        wait(for: [refused], timeout: 30)
         let room = BatchJSON.limit - (try item(["v": ""])).count
         XCTAssertEqual(try item(["v": String(repeating: "x", count: room)]).count, BatchJSON.limit)
         guard case .tooLong? = refusal(["v": String(repeating: "x", count: room + 1)]) else { return XCTFail("not refused") }

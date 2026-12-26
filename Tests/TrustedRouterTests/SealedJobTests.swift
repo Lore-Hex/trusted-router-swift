@@ -46,6 +46,20 @@ final class SealedJobTests: XCTestCase {
         XCTAssertEqual(job.customIds?.map(\.string), ["\u{fffd}", "\0\u{7f}\u{e9}\"\\/", "\u{1f600}"])
     }
 
+    /// Another program can read the file in any encoding that has ASCII in it.
+    func testWhatIsWrittenIsASCII() throws {
+        let path = "/data/Auftr\u{e4}ge \u{2603}/\u{1f600}\u{7f}.json"
+        var job = try SealedJobRecord(form: Array(Self.text("x25519_sealed").utf8))
+        job.replaces = SealedJobRecord.Replaces(
+            batchId: job.batchId, header: job.header, enc: job.enc, epochId: job.epoch.id,
+            resultSigningKey: job.epoch.resultSigningKey, jobFile: SealedText(path))
+        job.customIds = (0..<job.count).map { SealedText("\($0) \u{e9}") }
+        let written = job.encoded()
+        XCTAssertTrue(written.allSatisfy { $0 < 0x80 })
+        XCTAssertTrue(String(decoding: written, as: UTF8.self).contains(#"/data/Auftr\u00e4ge \u2603/\ud83d\ude00"#))
+        XCTAssertEqual(try SealedJobRecord(form: written).replaces?.jobFile, SealedText(path))
+    }
+
     func testAJobFileThatDoesNotParseCarriesNothingOfItself() throws {
         let raw = Array(Self.text("x25519_sealed").utf8)
         for damaged in [Array(raw.dropLast()), raw.prefix(40) + [0xFF] + raw.dropFirst(40), [0xEF, 0xBB, 0xBF] + raw] {
@@ -274,6 +288,27 @@ final class SealedJobTests: XCTestCase {
             edit(&other)
             refuses(reason, place, place) { try other.checkedBytes() }
         }
+    }
+
+    func testNoErrorShowsWhatADamagedJobFileHolds() throws {
+        let folder = try SealedFolder(self)
+        let place = try folder.place("orders.sealed.json")
+        var shown = 0
+        for entry in Self.cases where !entry["expect"]["accepted"].flag {
+            let text = entry["job_file_json"].text
+            // The seed, keys, hashes and names, and everything else that is long enough to be told apart.
+            let held = text.components(separatedBy: "\"").filter { $0.utf8.count > 20 }
+            try folder.write("orders.sealed.json", text)
+            XCTAssertThrowsError(try SealedFiles().readJobFile(place), entry["variant"].text) { error in
+                var dumped = ""
+                dump(error, to: &dumped)
+                for words in [dumped, "\(error)", String(reflecting: error), error.localizedDescription] {
+                    for value in held { XCTAssertFalse(words.contains(value), "\(entry["variant"].text): \(words)") }
+                }
+            }
+            shown += held.count
+        }
+        XCTAssertGreaterThan(shown, 200)
     }
 
     private func write(_ job: SealedJobRecord, _ name: String = "orders.sealed.json", in folder: SealedFolder) throws -> SealedPlace {

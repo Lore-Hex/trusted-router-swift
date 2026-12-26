@@ -75,6 +75,10 @@ final class SealedCustodyTests: XCTestCase {
             ("without material", whole { $0["verificationMaterial"] = .some(.null) }),
             ("with a public key", whole { $0["verificationMaterial"]!["publicKey"] = .object([]) }),
             ("without its certificate", whole { $0["verificationMaterial"]!["certificate"] = nil }),
+            ("with a certificate that is text", whole { bundle in
+                let certificate = bundle["verificationMaterial"]!["certificate"]!["rawBytes"]!
+                bundle["verificationMaterial"]!["certificate"] = certificate
+            }),
             ("with a chain of certificates", whole {
                 $0["verificationMaterial"]!["x509CertificateChain"] = [
                     "certificates": [$0["verificationMaterial"]!["certificate"]!]

@@ -96,11 +96,17 @@ enum SealedAttestation {
         guard bits >= 2048 else { throw refuse("rsa_key_too_small", "an RSA key of \(bits) bits") }
         guard bits <= maxModulusBits else { throw refuse("invalid_jwk", "an RSA key of \(bits) bits") }
         let signed = try SealedStep(2, "invalid_signature").base64url(signature)
-        // With the exponent 1 anyone can write a signature, and a long one only takes time.
         guard key["kty"]?.string?.isSame(as: "RSA") == true, keys.allSatisfy(\.isObject),
-              let exponent = key["e"]?.string.flatMap({ SealedBytes.unbase64url($0.bytes) })?.drop(while: { $0 == 0 }),
-              exponent.count <= 8, exponent.reduce(UInt64(0), { $0 << 8 | UInt64($1) }) >= 3 else { return false }
-        return try SealedCrypto.rs256(signed, signs: covered, modulus: Array(modulus), exponent: Array(exponent))
+              let exponent = key["e"]?.string.flatMap(Self.exponent) else { return false }
+        return try SealedCrypto.rs256(signed, signs: covered, modulus: Array(modulus), exponent: exponent)
+    }
+
+    /// The bytes of a key's exponent, or nil for one that no key here has. With
+    /// the exponent 1 anyone can write a signature, and a long one only takes time.
+    static func exponent(_ spelled: SealedText) -> [UInt8]? {
+        guard let bytes = SealedBytes.unbase64url(spelled.bytes)?.drop(while: { $0 == 0 }), bytes.count <= 8,
+              bytes.reduce(UInt64(0), { $0 << 8 | UInt64($1) }) >= 3 else { return nil }
+        return Array(bytes)
     }
 
     // MARK: - The claims

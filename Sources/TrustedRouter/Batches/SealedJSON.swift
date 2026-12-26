@@ -254,7 +254,9 @@ enum SealedJSON {
     static let maxOpenedValues = 32_000_000
 
     /// Valid UTF-8 (`isUTF8`) that is one JSON value, or nil.
-    static func read(_ text: [UInt8], maxValues: Int = SealedJSON.maxValues) -> SealedDocument? {
+    static func read(
+        _ text: [UInt8], maxText: Int = SealedJSON.maxText, maxValues: Int = SealedJSON.maxValues
+    ) -> SealedDocument? {
         guard text.count <= maxText else { return nil }
         var reader = SealedJSONReader(text: text, valuesLeft: maxValues)
         guard let node = reader.document() else { return nil }

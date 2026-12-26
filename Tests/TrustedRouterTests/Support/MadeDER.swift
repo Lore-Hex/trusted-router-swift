@@ -80,6 +80,11 @@ struct CurveSigner: Sendable {
         small.map { Array(try! $0.signature(for: message).derRepresentation) }
             ?? Array(try! large!.signature(for: message).derRepresentation)
     }
+
+    /// With SHA-256 on the larger curve, as nobody here signs.
+    func signWithTheOtherHash(_ message: [UInt8]) -> [UInt8] {
+        Array(try! large!.signature(for: SHA256.hash(data: message)).derRepresentation)
+    }
 }
 
 /// The parts of a certificate. A test changes one before it is signed.

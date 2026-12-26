@@ -187,7 +187,8 @@ final class SealedHPKETests: XCTestCase {
         altered[0] ^= 1
         var tag = first
         tag[tag.count - 1] ^= 1
-        for (name, sealed) in [("a changed byte", altered), ("a changed tag", tag), ("15 bytes", Array(first.prefix(15))),
+        for (name, sealed) in [("a changed byte", altered), ("a changed tag", tag), ("nothing", []),
+                               ("15 bytes", Array(first.prefix(15))), ("16 bytes", Array(first.prefix(16))),
                                ("the second message", try one.seal(body, aad: [4]))] {
             assertFails(try opened(one.enc, key, info, [4], sealed), name)
         }
@@ -218,6 +219,8 @@ final class SealedHPKETests: XCTestCase {
             assertFails(try SealedHPKE.decapsulate(wrong, privateHalf: key))
             assertFails(try SealedHPKE.checkPublicHalf(wrong))
             assertFails(try SealedHPKE.schedule(shared: wrong, info: []))
+            assertFails(try SealedCrypto.x25519(key, wrong))
+            assertFails(try SealedCrypto.x25519(wrong, publicHalf))
         }
         assertFails(try SealedHPKE.nonce([UInt8](repeating: 0, count: 11), 0))
         assertFails(try SealedHPKE.nonce([UInt8](repeating: 0, count: 12), .max))
