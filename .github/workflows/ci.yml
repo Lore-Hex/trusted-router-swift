@@ -20,6 +20,13 @@ jobs:
         run: python3 scripts/static-gate-check.py
       - name: Build library
         run: swift build
+      - name: Build library for iOS, tvOS, and watchOS
+        run: |
+          for platform in "iphoneos arm64-apple-ios16.0" "appletvos arm64-apple-tvos16.0" "watchos arm64_32-apple-watchos9.0"; do
+            read -r sdk triple <<< "$platform"
+            swift build --target TrustedRouter --triple "$triple" --sdk "$(xcrun --sdk "$sdk" --show-sdk-path)" \
+              --scratch-path "$RUNNER_TEMP/$sdk"
+          done
       - name: Public DocC coverage (zero undocumented declarations)
         run: python3 scripts/check-public-docs.py --modules .build/debug/Modules
       - name: Release artifact, verbatim snippets, and external consumer

@@ -18,6 +18,9 @@
 - This version makes X25519 keys only, reads complete results only, and has no call to
   delete a batch.
 - `createUnsealed` and `retrieveUnsealed` use the plain batch API, on every platform.
+- The library builds for tvOS and watchOS now. `TrustedRouterOAuth`, which signs a person
+  in through a browser sheet, is left out on these two, since they have none. The other
+  OAuth calls are there.
 
 ## 0.9.2
 
