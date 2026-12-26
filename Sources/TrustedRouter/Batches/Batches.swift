@@ -1,14 +1,29 @@
 import Foundation
 
-/// Batches of requests.
+/// Batches of requests, end-to-end encrypted unless you ask for an unsealed one.
 ///
-/// The library encrypts a batch, request by request, on this device.
-/// ``TrustedRouter/batches`` gives this value.
+/// The library encrypts each request on your machine. The gateway's attested
+/// enclave sends it, encrypted, to a confidential provider, and each answer
+/// comes back encrypted to a key that only you hold. ``TrustedRouter/batches``
+/// gives this value.
+///
+/// **Each encrypted request goes to a confidential provider.** To allow other
+/// providers, set `provider.min_privacy` in the request's body: `"zdr"` allows
+/// any that keeps nothing, and `"open"` any at all. A provider that is not
+/// confidential sees that request and its answer, and TrustedRouter may be able
+/// to see them through its account with that provider. An embeddings request may
+/// set no other provider preference, and an encrypted Pool order takes none.
 ///
 /// **The job file is the job.** For a result key that the library made, it holds
 /// the key's private seed in the clear: whoever has the file can read the
 /// answers, and without it nobody can. Both files of a job are readable by their
 /// owner only. Let one program at a time work on a job file: nothing locks it.
+///
+/// **A backup of the device holds the job file too.** To leave it out, keep job
+/// files in a folder of their own and set `URLResourceValues.isExcludedFromBackup`
+/// on that folder: on the file itself it is lost when the library puts a newer
+/// one in its place. The system takes it as guidance, not as a promise. What is
+/// in no backup is gone with the device, and then nobody can open the answers.
 public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     let client: TrustedRouter
     private let machine: SealedMachine
@@ -24,7 +39,7 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
         self.machine = machine
     }
 
-    /// Makes an encrypted batch.
+    /// Makes an end-to-end encrypted batch.
     ///
     /// The library gets the gateway's sealing key and checks it, encrypts each
     /// request, writes the job file and the encrypted body beside it (its name
@@ -67,7 +82,8 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
     ///   - requests: At most 50,000, and about 7.5 MiB in all.
     ///   - jobFile: Where the job is kept. No file may have this name yet, nor
     ///     the name with `.body` in place of `.json`. A relative path starts in
-    ///     the folder that the process is in when the call begins.
+    ///     the folder that the process is in when the call begins, which an iOS
+    ///     app cannot write to.
     ///   - pool: The terms of a Pool order.
     ///   - keepCustomIds: False leaves the list of `customId`s out of the job file.
     ///   - replaces: The job file of a batch whose requests these are, sealed
@@ -154,6 +170,6 @@ public struct Batches: Sendable, CustomStringConvertible, CustomDebugStringConve
 }
 
 extension TrustedRouter {
-    /// Batches of requests, encrypted on this device.
+    /// Batches of requests, end-to-end encrypted unless you ask for an unsealed one.
     public var batches: Batches { Batches(self) }
 }

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- End-to-end encrypted batches, as `client.batches`. `create` checks the gateway's
+  sealing key, encrypts each request on your machine, and keeps the job in a job file
+  before it sends anything. `open`, `refresh`, `wait` and `results` follow the job and
+  open its signed answers, `verify` checks saved ones, and `create(jobFile:)` sends the
+  stored bytes again when the outcome of a create is not known. The job file works with
+  the Python, JavaScript and Go clients too.
+- Each request of a sealed batch goes to a confidential provider unless its body names a
+  lower privacy level: the README says how, and what stays visible.
+- With a `pool`, an encrypted batch is an order in TrustedRouter's Pool, at your price
+  and on confidential providers only.
+- Encrypted batches need CryptoKit. On Linux such a call ends with
+  `SealedCryptoUnavailableError` before anything is read or sent. The package still has
+  no dependencies: it checks the custody list's Sigstore signature itself.
+- This version makes X25519 keys only, reads complete results only, and has no call to
+  delete a batch.
+- `createUnsealed` and `retrieveUnsealed` use the plain batch API, on every platform.
+
 ## 0.9.2
 
 - The README says that this SDK has no calls for batches, and that the Python,
