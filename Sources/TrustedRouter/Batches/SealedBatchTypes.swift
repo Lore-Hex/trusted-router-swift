@@ -99,7 +99,8 @@ public struct SealedBatchResult: Sendable, Equatable, CustomStringConvertible, C
     /// Your own name for the request, as its answer gives it. It is nil for an
     /// answer that is not JSON, that has more than 256 objects and lists in one
     /// another (empty ones count), or that has more than 16 million values, where
-    /// an object counts as 21: `plaintext` has the answer all the same.
+    /// an object counts as 21, a list as 3 and a member's name as 2: `plaintext`
+    /// has the answer all the same.
     public let customId: String?
     /// The endpoint's response, when the request succeeded. It is nil too for an
     /// answer that is not JSON or goes beyond what `customId` says: `plaintext`

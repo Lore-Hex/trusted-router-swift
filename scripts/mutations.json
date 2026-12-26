@@ -2781,15 +2781,36 @@
   {
     "name": "sealed JSON: how many values a text has",
     "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
-    "before": "        guard valuesLeft >= values else { return nil }\n",
+    "before": "        guard valuesLeft >= values else { return false }\n",
     "after": "",
+    "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
+  },
+  {
+    "name": "sealed JSON: every value counts",
+    "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
+    "before": "guard let first = peek(), count(1) else { return nil }",
+    "after": "guard let first = peek() else { return nil }",
     "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
   },
   {
     "name": "sealed JSON: an object counts as many values",
     "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
-    "before": "let values = first == UInt8(ascii: \"{\") ? 21 : 1",
-    "after": "let values = 1",
+    "before": "count(value.isObject ? 20 : 2)",
+    "after": "count(value.isObject ? 0 : 2)",
+    "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
+  },
+  {
+    "name": "sealed JSON: a list counts as three values",
+    "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
+    "before": "count(value.isObject ? 20 : 2)",
+    "after": "count(value.isObject ? 20 : 0)",
+    "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
+  },
+  {
+    "name": "sealed JSON: a member's name counts as two values",
+    "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
+    "before": "count(2), let name = string()",
+    "after": "let name = string()",
     "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
   },
   {

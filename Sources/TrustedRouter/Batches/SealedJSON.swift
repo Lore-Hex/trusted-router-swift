@@ -375,8 +375,10 @@ enum SealedJSON {
     /// The longest text that is read, about what a JavaScript runtime takes.
     static let maxText = 512 * 1024 * 1024
     static let maxDepth = 256
-    /// How many values a text may hold, where an object counts as 21. The largest
-    /// answer of the gateway, one of 50,000 requests, comes to some 1,300,000.
+    /// How many values a text may hold. What takes far more memory than the few
+    /// bytes that can spell it counts as more of them: an object as 21, a list as
+    /// 3, and a member's name as 2 beside its value. The largest answer of the
+    /// gateway, one of 50,000 requests, comes to some 1,800,000.
     static let maxValues = 4_000_000
     /// The same for an opened answer, which the gateway has signed: a long list
     /// of embeddings has millions of numbers.
@@ -619,17 +621,21 @@ private struct SealedJSONReader: ContentNotShown {
         while let byte = peek(), byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D { offset += 1 }
     }
 
-    private mutating func begin() -> Step? {
-        guard let first = peek() else { return nil }
-        // An object counts as 21 values: it takes far more memory than the few bytes that can spell it.
-        let values = first == UInt8(ascii: "{") ? 21 : 1
-        guard valuesLeft >= values else { return nil }
+    /// Takes these off the values that the rest may have, or says that it may not have them.
+    private mutating func count(_ values: Int) -> Bool {
+        guard valuesLeft >= values else { return false }
         valuesLeft -= values
+        return true
+    }
+
+    private mutating func begin() -> Step? {
+        guard let first = peek(), count(1) else { return nil }
         switch first {
         case UInt8(ascii: "{"), UInt8(ascii: "["):
             // An empty one counts too, as it does where a request is written.
             guard open.count < SealedJSON.maxDepth else { return nil }
             let value = SealedOpenValue(isObject: first == UInt8(ascii: "{"))
+            guard count(value.isObject ? 20 : 2) else { return nil }
             offset += 1
             skipSpace()
             if peek() == value.closing {
@@ -649,7 +655,8 @@ private struct SealedJSONReader: ContentNotShown {
 
     /// A member's name and colon, up to its value.
     private mutating func beginMember() -> Bool {
-        guard peek() == UInt8(ascii: "\""), let name = string(), let last = open.indices.last else { return false }
+        guard peek() == UInt8(ascii: "\""), count(2), let name = string(), let last = open.indices.last
+        else { return false }
         skipSpace()
         guard peek() == UInt8(ascii: ":") else { return false }
         offset += 1

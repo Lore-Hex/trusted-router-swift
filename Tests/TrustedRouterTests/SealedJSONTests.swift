@@ -169,15 +169,24 @@ final class SealedJSONTests: XCTestCase {
             XCTAssertNotNil(read(around(SealedJSON.maxDepth - 1)), empty)
             XCTAssertNil(read(around(SealedJSON.maxDepth)), empty)
         }
-        // An object counts as 21 values, an empty one too, and all else as one.
+        // An object counts as 21 values, a list as 3, a member's name as 2, and all else as one.
         let small = Array(repeating: "{\"\":0}", count: 1000).joined(separator: ",")
+        let members = Array(repeating: "\"\":0", count: 1000).joined(separator: ",")
         let counts: [(text: String, values: Int)] = [
-            ("0", 1), ("[]", 1), ("{}", 21), ("[1,[2],3]", 5), ("[true,\"a\",null]", 4),
-            ("{\"a\":{\"b\":null},\"c\":[]}", 44), ("{\"a\":0,\"a\":0}", 23), ("[\(small)]", 22_001)
+            ("0", 1), ("[]", 3), ("{}", 21), ("{\"\":0}", 24), ("[1,[2],3]", 9), ("[true,\"a\",null]", 6),
+            ("{\"a\":{\"b\":null},\"c\":[]}", 52), ("{\"a\":0,\"a\":0}", 27), (nested(200), 601),
+            ("[\(small)]", 24_003), ("{\(members)}", 3021)
         ]
         for (text, values) in counts {
             XCTAssertNotNil(SealedJSON.read(Array(text.utf8), maxValues: values), "\(values)")
             XCTAssertNil(SealedJSON.read(Array(text.utf8), maxValues: values - 1), "\(values)")
+        }
+        // The answers of as many requests as a batch can have fit into one read, with as much room again.
+        let answers = SealedVectors.file("answers.json")["cases"].entries.flatMap { $0["answers"].entries }
+        XCTAssertFalse(answers.isEmpty)
+        for answer in answers {
+            XCTAssertNotNil(SealedJSON.read(
+                answer["returned_json"].utf8, maxValues: SealedJSON.maxValues / SealedLimits.requests / 2))
         }
         let list = Array("[1,[2],3]".utf8)
         XCTAssertNotNil(SealedJSON.read(list, maxText: list.count))

@@ -430,8 +430,8 @@ final class SealedReadingTests: XCTestCase {
         let world = try SealedWorld(self)
         let (job, batch) = try await world.given()
         let gateway = world.gateway
-        // 21 for each object, and 25 for the answer around them: the object itself, a name, two lists and a number.
-        let (objects, numbers) = (16_000_000 - 25).quotientAndRemainder(dividingBy: 21)
+        // 21 for each object, and 35 for what is around them: an object with 3 names, two lists, a string and a number.
+        let (objects, numbers) = (16_000_000 - 35).quotientAndRemainder(dividingBy: 21)
         let text = { (numbers: Int) in
             "{\"custom_id\":\"many\",\"error\":[0],\"response\":[" + String(repeating: "0,", count: numbers)
                 + String(repeating: "{},", count: objects - 1) + "{}]}"
