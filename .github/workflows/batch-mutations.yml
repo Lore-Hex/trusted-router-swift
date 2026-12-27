@@ -1,0 +1,54 @@
+name: Batch mutations
+
+# A pull request runs the rows of the costliest parts only (COSTLIEST, below). ALL rows run when this workflow is
+# started by hand, which has to be done before every release, and once more for the release's tag.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/batch-mutations.yml
+      - scripts/mutation*
+      - scripts/test-mutation-check.py
+      - Sources/TrustedRouter/Batches/**
+      - Tests/TrustedRouterTests/Batch*
+      - Tests/TrustedRouterTests/Sealed*
+      - Tests/TrustedRouterTests/Unsealed*
+      - Tests/TrustedRouterTests/Fixtures/**
+      - Tests/TrustedRouterTests/Support/**
+  push:
+    tags:
+      - "*"
+  workflow_dispatch:
+
+# There are few macOS machines: a new push to a pull request ends the run of the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  rows:
+    name: ${{ github.event_name == 'pull_request' && 'Costliest parts only' || 'All parts' }}, shard ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1, 2]' || '[1, 2, 3, 4]') }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      # The files of the check of the sealing key, of sealing and opening, of creating and sending, and of the two
+      # files on the disk.
+      COSTLIEST: >-
+        SealedAttestation SealedCertificates SealedCustody SealedDER SealedEvidence SealedLog SealedRootUpdate SealedTrust
+        SealedCall SealedCreateBody SealedCrypto SealedHPKE SealedRecipient SealedResults
+        SealedCreating SealedReply SealedSending SealedTransport
+        SealedFiles SealedJobRecord SealedStored
+    steps:
+      - uses: actions/checkout@v4
+      - name: The mutation gate's own tests
+        run: python3 scripts/test-mutation-check.py -v
+      - name: Boundary mutation gate
+        run: >-
+          scripts/mutation-check.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          ${{ github.event_name == 'pull_request' && env.COSTLIEST || 'Sources/TrustedRouter/Batches/' }}

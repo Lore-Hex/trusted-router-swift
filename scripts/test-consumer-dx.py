@@ -143,7 +143,8 @@ print(models.data.map(\\.id).joined(separator: ","))
     modules = consumer / '.build/debug/Modules'
     run(['python3', str(ROOT / 'scripts/check-public-docs.py'), '--modules', str(modules)])
     run(['python3', str(ROOT / 'scripts/check-examples.py'), '--modules', str(modules)])
-    print('Scratch consumer: built artifact, typed call, fake server, docs, examples PASS', flush=True)
+    run(['python3', str(ROOT / 'scripts/check-unreachable.py'), '--modules', str(modules)])
+    print('Scratch consumer: built artifact, typed call, fake server, docs, examples, reach PASS', flush=True)
 
 
 if __name__ == '__main__':
