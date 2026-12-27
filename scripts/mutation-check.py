@@ -8,6 +8,8 @@ chosen rows, --shard I/N runs the ones whose place is I-1 modulo N, so the shard
 
 A row is noticed when its test fails, and by nothing else. Whatever ends the
 process, a crash too, can have another cause than the change, so the gate fails.
+A failure can have another cause as well. So the files that the tests read have to
+stay as they were built first, and all tests have to pass again after the last row.
 """
 import argparse
 import json
@@ -23,6 +25,8 @@ MANIFEST = ROOT / "scripts/mutations.json"
 # Seconds for a build or for the tests before any change, and for the test of one row,
 # which a changed library can leave waiting for ever.
 LIMIT, ROW_LIMIT = 1200, 120
+# Where a build puts the tests and the files that they read.
+BUILT = ".build/debug"
 
 
 def restore(saved):
@@ -55,7 +59,7 @@ def run_tests(tests, limit):
     """Runs these tests as they are built. `swift test` would plan the build and list all tests once more."""
     if sys.platform == "darwin":
         names = ",".join(f"TrustedRouterTests.{test}" for test in tests)
-        return run(["xcrun", "xctest", "-XCTest", names, ".build/debug/TrustedRouterPackageTests.xctest"], limit)
+        return run(["xcrun", "xctest", "-XCTest", names, f"{BUILT}/TrustedRouterPackageTests.xctest"], limit)
     status, output = run(
         ["swift", "test", "--skip-build", *(part for test in tests for part in ("--filter", test))], limit)
     # It ends without a signal itself, and names the one that ended the tests.
@@ -70,8 +74,26 @@ def outcome(test, output):
     return found[-1] if found else None
 
 
-def judge(item):
-    """Builds the library with the row's change, and says what its test makes of it."""
+def baseline(tests, before=""):
+    """Ends the run unless every test passes, by its name, without a change. One run shows it for all of them."""
+    status, output = build()
+    if status != 0:
+        word = "does not build" if status is not None else f"NOT BUILT within {LIMIT} s"
+        raise SystemExit(f"{before}BASELINE {word}\n{output}")
+    status, output = run_tests(tests, LIMIT)
+    failing = [test for test in tests if outcome(test, output) != "passed"]
+    if status != 0 or failing:
+        raise SystemExit(f"{before}BASELINE FAILED or test not discovered: {failing}\n{output}")
+
+
+def fixtures():
+    """The files that the tests read, as they lie built: in a .bundle, on Linux in .resources."""
+    found = (ROOT / BUILT).glob("TrustedRouter_TrustedRouterTests.*/**/*")
+    return {path: path.read_bytes() for path in found if path.is_file()}
+
+
+def judge(item, files):
+    """Builds the library with the row's change, and says what its test makes of it, given these files to read."""
     status, output = build()
     if status is None:
         # The tests that lie there are those of another row.
@@ -88,6 +110,9 @@ def judge(item):
         return f"NOT ENDED within {ROW_LIMIT} s", output
     if status < 0:
         return f"ENDED by signal {-status}", output
+    # The next build puts a missing file back, so the tests after the last row would not show it.
+    if fixtures() != files:
+        return "INVALID mutation (a file that the tests read has changed)", output
     found = outcome(item["test"], output)
     if found == "failed":
         return "NOTICED", output
@@ -128,6 +153,8 @@ def arguments(given):
     args = parser.parse_args(given)
     if len(args.shard) > 1:
         parser.error("--shard can be given once")
+    if (args.restore or args.validate_patterns) and (args.words or args.without or args.shard):
+        parser.error("--restore and --validate-patterns run no row, so none can be chosen")
     args.shard = args.shard[0] if args.shard else (1, 1)
     return args
 
@@ -167,16 +194,11 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     problems = []
     try:
-        # Every test has to pass, by its name, before anything is changed. One run shows it for all of them.
         tests = sorted({item["test"] for item in chosen})
-        status, output = build()
-        if status != 0:
-            word = "does not build" if status is not None else f"NOT BUILT within {LIMIT} s"
-            raise SystemExit(f"BASELINE {word}\n{output}")
-        status, output = run_tests(tests, LIMIT)
-        failing = [test for test in tests if outcome(test, output) != "passed"]
-        if status != 0 or failing:
-            raise SystemExit(f"BASELINE FAILED or test not discovered: {failing}\n{output}")
+        baseline(tests)
+        files = fixtures()
+        if not files:
+            raise SystemExit("BASELINE without the files that the tests read")
         print(f"{len(tests)} tests pass without a change ({time.monotonic() - started:.2f}s)", flush=True)
         for item in chosen:
             path = ROOT / item["file"]
@@ -184,7 +206,7 @@ def main():
             mutation_started = time.monotonic()
             try:
                 path.write_bytes(original.replace(item["before"].encode(), item["after"].encode(), 1))
-                word, output = judge(item)
+                word, output = judge(item, files)
             finally:
                 path.write_bytes(original)
             line = f"{word} {item['name']} ({time.monotonic() - mutation_started:.2f}s)"
@@ -193,6 +215,9 @@ def main():
                 problems.append(f"{word}: {item['name']} ({item['test']})")
                 line += f"\n{output}"
             print(line, flush=True)
+        ended = time.monotonic()
+        baseline(tests, "NONE OF THESE RESULTS COUNTS: ")
+        print(f"{len(tests)} tests still pass after the last row ({time.monotonic() - ended:.2f}s)", flush=True)
         if problems:
             raise SystemExit(f"{len(problems)} of {len(chosen)} mutations:\n" + "\n".join(problems))
         print(f"{len(chosen)} of {len(mutations)} mutations were run, and each was noticed", flush=True)

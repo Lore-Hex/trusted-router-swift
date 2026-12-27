@@ -42,7 +42,8 @@ class MutationGateTests(unittest.TestCase):
     platform = "darwin"
 
     def run_gate(self, answers, *words, rows=ROWS[:1]):
-        """Runs the gate on made files. Each of its commands gets the next of these answers, a status and an output."""
+        """Runs the gate on made files. Each of its commands gets the next of these answers: a status, an output, and
+        what else happens to the file that the tests read."""
         with tempfile.TemporaryDirectory() as folder:
             root, saved = Path(folder) / "root", Path(folder) / "saved"
             for made in [root, saved]:
@@ -51,6 +52,8 @@ class MutationGateTests(unittest.TestCase):
                 (root / name).write_bytes(text)
             manifest = root / "mutations.json"
             manifest.write_text(json.dumps(rows))
+            fixture = root / gate.BUILT / "TrustedRouter_TrustedRouterTests.bundle/made/fixture.json"
+            fixture.parent.mkdir(parents=True)
             left, self.commands, self.sources = list(answers), [], []
 
             def sources():
@@ -59,7 +62,13 @@ class MutationGateTests(unittest.TestCase):
             def run(command, _limit):
                 self.commands.append("build" if "build" in command else "test")
                 self.sources.append(sources())
-                return left.pop(0)
+                if self.commands[-1] == "build":
+                    # What is missing or changed is put back, as by the real one.
+                    fixture.write_text("{}")
+                status, output, *others = left.pop(0)
+                for other in others:
+                    other(fixture)
+                return status, output
 
             output, error = io.StringIO(), None
             with patch.object(gate, "ROOT", root), patch.object(gate, "MANIFEST", manifest), \
@@ -77,8 +86,9 @@ class MutationGateTests(unittest.TestCase):
             return error
 
     def judged(self, *answers, passed=PASSED):
-        """What the gate says of the row, when its commands after the ones without a change end like this."""
-        error = self.run_gate([BUILT, (0, passed), *answers])
+        """What the gate says of the row, when its commands between the two runs without a change end like this."""
+        error = self.run_gate([BUILT, (0, passed), *answers, BUILT, (0, passed)])
+        self.commands = self.commands[2:-2]
         word = re.search(r"^(.*) the rule \(\d+\.\d+s\)$", self.output, re.M).group(1)
         self.assertEqual(error is None, word == "NOTICED", error)
         if error is not None:
@@ -95,20 +105,22 @@ class MutationGateTests(unittest.TestCase):
 
     def test_a_build_that_does_not_end_or_fails_runs_no_test(self):
         self.assertEqual(self.judged((None, "")), "NOT BUILT within 1200 s")
-        self.assertEqual(self.commands, ["build", "test", "build"])
+        self.assertEqual(self.commands, ["build"])
         self.assertEqual(self.judged((1, "error:")), "INVALID mutation (it does not build)")
-        self.assertEqual(self.commands, ["build", "test", "build"])
+        self.assertEqual(self.commands, ["build"])
         self.assertIn("BASELINE NOT BUILT within 1200 s", self.run_gate([(None, "")]))
         self.assertIn("BASELINE does not build", self.run_gate([(1, "")]))
 
     def test_each_row_is_built_and_run_with_its_own_change_alone(self):
-        self.assertIsNone(self.run_gate([BUILT, (0, PASSED), BUILT, (1, FAILED), BUILT, (1, FAILED)], rows=ROWS))
+        unchanged = [BUILT, (0, PASSED)]
+        self.assertIsNone(self.run_gate([*unchanged, BUILT, (1, FAILED), BUILT, (1, FAILED), *unchanged], rows=ROWS))
         self.assertIn("2 of 2 mutations were run, and each was noticed\n", self.output)
-        self.assertEqual(self.commands, ["build", "test"] * 3)
+        self.assertEqual(self.commands, ["build", "test"] * 4)
         first, second = {"rule.swift": b"let rule = false\r\n"}, {"number.swift": b"let number = 2\r\n"}
-        self.assertEqual(self.sources, [FILES] * 2 + [{**FILES, **first}] * 2 + [{**FILES, **second}] * 2)
+        expected = [FILES, {**FILES, **first}, {**FILES, **second}, FILES]
+        self.assertEqual(self.sources, [files for files in expected for _ in range(2)])
         # A row that is not noticed fails the gate, and the others are still run.
-        error = self.run_gate([BUILT, (0, PASSED), BUILT, (0, PASSED), BUILT, (1, FAILED)], rows=ROWS)
+        error = self.run_gate([*unchanged, BUILT, (0, PASSED), BUILT, (1, FAILED), *unchanged], rows=ROWS)
         self.assertEqual(error, "1 of 2 mutations:\nSURVIVED: the rule (UnitTests/testRule)")
         self.assertIn("\nNOTICED the number (", self.output)
 
@@ -116,6 +128,22 @@ class MutationGateTests(unittest.TestCase):
         for answer in [(1, FAILED), (None, PASSED), (-15, PASSED), (0, STARTED), (0, "")]:
             self.assertIn("BASELINE FAILED", self.run_gate([BUILT, answer]))
             self.assertEqual(self.sources, [FILES] * 2)
+        error = self.run_gate([BUILT, (0, PASSED, Path.unlink)])
+        self.assertEqual(error, "BASELINE without the files that the tests read")
+
+    def test_no_result_counts_unless_every_test_passes_after_the_last_row_too(self):
+        for last in [[(1, "")], [(None, "")], [BUILT, (1, FAILED)], [BUILT, (None, PASSED)], [BUILT, (-15, PASSED)],
+                     [BUILT, (0, STARTED)], [BUILT, (0, "")]]:
+            error = self.run_gate([BUILT, (0, PASSED), BUILT, (1, FAILED), *last])
+            self.assertTrue(error.startswith("NONE OF THESE RESULTS COUNTS: BASELINE "), error)
+            self.assertNotIn("were run, and each was noticed", self.output)
+
+    def test_a_failure_counts_only_when_the_tests_can_read_what_they_read_before(self):
+        # The build after the row puts the file back, so that every test passes after the last row all the same.
+        for other in [Path.unlink, lambda file: file.write_text("[]"), lambda file: (file.parent / "more").touch()]:
+            word = self.judged(BUILT, (1, FAILED, other))
+            self.assertEqual(word, "INVALID mutation (a file that the tests read has changed)")
+            self.assertIn(FAILED, self.output)
 
     def test_a_test_that_fails_notices_the_change_and_one_that_passes_does_not(self):
         self.assertEqual(self.judged(BUILT, (1, FAILED)), "NOTICED")
@@ -129,7 +157,7 @@ class MutationGateTests(unittest.TestCase):
             for output in ["", STARTED, STARTED + "Fatal error: no such file\n", PASSED, FAILED]:
                 stopped = (-number, output)
                 self.assertEqual(self.judged(BUILT, stopped, stopped), f"ENDED by signal {number}")
-                self.assertEqual(self.commands, ["build", "test", "build", "test", "test"])
+                self.assertEqual(self.commands, ["build", "test", "test"])
                 self.assertIn(output, self.output)
             self.assertEqual(self.judged(BUILT, stopped, (1, FAILED)), "NOTICED")
             self.assertEqual(self.judged(BUILT, stopped, (0, PASSED)), "SURVIVED")
@@ -168,6 +196,13 @@ class MutationGateTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(self.run_gate([], "--shard", *words, rows=ROWS), "2", words)
 
+    def test_rows_cannot_be_chosen_where_none_is_run(self):
+        self.assertIsNone(self.run_gate([], "--validate-patterns"))
+        for mode in [["--validate-patterns"], ["--restore", "saved"]]:
+            for words in [["rule"], ["--without", "rule"], ["--shard", "1/1"]]:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.run_gate([], *mode, *words, rows=ROWS), "2", mode + words)
+
     def test_the_workflows_run_every_row_once(self):
         # The gate's arguments are the ones in the workflows, filled in as GitHub does it for each job.
         rows = json.loads(gate.MANIFEST.read_text())
@@ -185,7 +220,9 @@ class MutationGateTests(unittest.TestCase):
             for expression, value in given.items():
                 command = command.replace("${{ " + expression + " }}", value)
             self.assertNotIn("${{", command)
-            args = gate.arguments(shlex.split(command.removeprefix("scripts/mutation-check.sh")))
+            words = shlex.split(command.removeprefix("scripts/mutation-check.sh"))
+            self.assertLessEqual({word for word in words if word.startswith("-")}, {"--shard", "--without"})
+            args = gate.arguments(words)
             return [row["name"] for row in gate.choose(rows, args.words, args.without, args.shard)]
 
         _, [older] = commands("ci.yml")
@@ -202,7 +239,7 @@ class MutationGateTests(unittest.TestCase):
         self.assertCountEqual(run_by(older, {}) + run_by_all(json.loads(whole), BATCHES), names)
         some = run_by_all(json.loads(few), costliest)
         self.assertCountEqual(some, run_by(f"scripts/mutation-check.sh {costliest}", {}))
-        self.assertLess(set(some), set(names))
+        self.assertLess(set(some), set(names) - set(run_by(older, {})))
 
 
 if __name__ == "__main__":
