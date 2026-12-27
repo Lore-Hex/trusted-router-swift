@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Run recorded, one-at-a-time mutations. Restoration never uses git.
 
-Words choose the rows whose file or name holds one of them, and --without leaves
-out those that hold its word. A word that no row holds is refused. Of the chosen
-rows, --shard I/N runs the ones whose place is I-1 modulo N, so the shards 1/N to
-N/N run each of them once. It is an error when none is run.
+Words choose the rows whose file or name holds one of them, and each --without
+leaves out those that hold its word. A word that no row holds is refused. Of the
+chosen rows, --shard I/N runs the ones whose place is I-1 modulo N, so the shards
+1/N to N/N run each of them once. It is an error when none is run.
 
-A row is noticed when its test fails, or when the process ends by a signal of
-CRASHES while that test runs. Everything else is a problem, and the gate fails.
+A row is noticed when its test fails, and by nothing else. Whatever ends the
+process, a crash too, can have another cause than the change, so the gate fails.
 """
 import argparse
 import json
@@ -23,8 +23,6 @@ MANIFEST = ROOT / "scripts/mutations.json"
 # Seconds for a build or for the tests before any change, and for the test of one row,
 # which a changed library can leave waiting for ever.
 LIMIT, ROW_LIMIT = 1200, 120
-# The signals by which a process ends through its own fault. Some rows take away what keeps the library from one.
-CRASHES = {signal.SIGILL, signal.SIGTRAP, signal.SIGABRT, signal.SIGBUS, signal.SIGSEGV}
 
 
 def restore(saved):
@@ -35,7 +33,7 @@ def restore(saved):
 
 
 def run(command, limit):
-    """The status and the output, or None for the status of what did not end in time."""
+    """The status and the output. Below zero the status is a signal, and None is for what did not end in time."""
     process = subprocess.Popen(
         command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     try:
@@ -58,7 +56,11 @@ def run_tests(tests, limit):
     if sys.platform == "darwin":
         names = ",".join(f"TrustedRouterTests.{test}" for test in tests)
         return run(["xcrun", "xctest", "-XCTest", names, ".build/debug/TrustedRouterPackageTests.xctest"], limit)
-    return run(["swift", "test", "--skip-build", *(part for test in tests for part in ("--filter", test))], limit)
+    status, output = run(
+        ["swift", "test", "--skip-build", *(part for test in tests for part in ("--filter", test))], limit)
+    # It ends without a signal itself, and names the one that ended the tests.
+    named = re.findall(r"error: .*exited with unexpected signal code (\d+)", output, re.IGNORECASE)
+    return (-int(named[-1]) if named and status is not None else status), output
 
 
 def outcome(test, output):
@@ -66,14 +68,6 @@ def outcome(test, output):
     name = r"[ .]".join(re.escape(part) for part in test.split("/"))
     found = re.findall(rf"Test Case '(?:-\[\w+\.)?{name}\]?' (started|passed|failed)", output)
     return found[-1] if found else None
-
-
-def ended_by(status, output):
-    """The number of the signal that ended the tests, or None. `swift test` itself ends well and names it."""
-    if status is not None and status < 0:
-        return -status
-    named = re.findall(r"unexpected signal code (\d+)", output)
-    return int(named[-1]) if named else None
 
 
 def judge(item):
@@ -86,20 +80,17 @@ def judge(item):
         return "INVALID mutation (it does not build)", output
     for _ in range(2):
         status, output = run_tests([item["test"]], ROW_LIMIT)
-        ended = ended_by(status, output)
-        # What did not end, or was ended by something else, has a second try. To say where a test
-        # failed, XCTest asks Spotlight for debug symbols, which once in a while takes minutes.
-        if status is not None and (ended is None or ended in CRASHES):
+        # What did not end, or ended by a signal, has a second try. To say where a test failed,
+        # XCTest asks Spotlight for debug symbols, which once in a while takes minutes.
+        if status is not None and status >= 0:
             break
     if status is None:
         return f"NOT ENDED within {ROW_LIMIT} s", output
-    if ended is not None and ended not in CRASHES:
-        return f"INTERRUPTED by signal {ended}", output
+    if status < 0:
+        return f"ENDED by signal {-status}", output
     found = outcome(item["test"], output)
     if found == "failed":
         return "NOTICED", output
-    if found == "started" and ended is not None:
-        return f"NOTICED (signal {ended})", output
     if found == "passed":
         return "SURVIVED", output
     return f"INVALID mutation (its test did not {'end' if found else 'run'})", output
@@ -110,11 +101,11 @@ def choose(mutations, words, without, shard):
     def holds(item, word):
         return word in item["file"] or word in item["name"]
 
-    for word in words if without is None else [*words, without]:
+    for word in [*words, *without]:
         if not any(holds(item, word) for item in mutations):
             raise SystemExit(f"No mutation holds the word {word!r}")
     chosen = [item for item in mutations if not words or any(holds(item, word) for word in words)]
-    chosen = [item for item in chosen if without is None or not holds(item, without)]
+    chosen = [item for item in chosen if not any(holds(item, word) for word in without)]
     place, shards = shard
     return chosen[place - 1::shards]
 
@@ -126,15 +117,23 @@ def shard(text):
     return int(found[1]), int(found[2])
 
 
-def main():
+def arguments(given):
     parser = argparse.ArgumentParser()
     parser.add_argument("--saved", type=Path)
     parser.add_argument("--restore", type=Path)
     parser.add_argument("--validate-patterns", action="store_true")
-    parser.add_argument("--shard", type=shard, default=(1, 1), metavar="I/N")
-    parser.add_argument("--without", metavar="WORD")
+    parser.add_argument("--shard", type=shard, action="append", default=[], metavar="I/N")
+    parser.add_argument("--without", action="append", default=[], metavar="WORD")
     parser.add_argument("words", nargs="*", metavar="WORD")
-    args = parser.parse_args()
+    args = parser.parse_args(given)
+    if len(args.shard) > 1:
+        parser.error("--shard can be given once")
+    args.shard = args.shard[0] if args.shard else (1, 1)
+    return args
+
+
+def main():
+    args = arguments(sys.argv[1:])
     if args.restore:
         restore(args.restore)
         return
@@ -166,7 +165,7 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
-    problems, crashed = [], 0
+    problems = []
     try:
         # Every test has to pass, by its name, before anything is changed. One run shows it for all of them.
         tests = sorted({item["test"] for item in chosen})
@@ -189,16 +188,14 @@ def main():
             finally:
                 path.write_bytes(original)
             line = f"{word} {item['name']} ({time.monotonic() - mutation_started:.2f}s)"
-            crashed += word.startswith("NOTICED (")
-            if not word.startswith("NOTICED"):
+            if word != "NOTICED":
                 # The other rows are still of interest, so the end of the run tells of all.
                 problems.append(f"{word}: {item['name']} ({item['test']})")
                 line += f"\n{output}"
             print(line, flush=True)
         if problems:
             raise SystemExit(f"{len(problems)} of {len(chosen)} mutations:\n" + "\n".join(problems))
-        print(f"{len(chosen)} of {len(mutations)} mutations were run, and each was noticed, "
-              f"{crashed} by a crash in their test", flush=True)
+        print(f"{len(chosen)} of {len(mutations)} mutations were run, and each was noticed", flush=True)
     finally:
         for relative, original in originals.items():
             (ROOT / relative).write_bytes(original)

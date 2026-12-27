@@ -125,6 +125,7 @@ final class SealedFormatTests: XCTestCase {
         for (kept, place) in [
             ("{}", "list"), ("[1]", "entry"), (#"[{"items":"0-2"}]"#, "run name"),
             (#"[{"run":"1-1","items":"0-3"}]"#, "beyond"),
+            (#"[{"run":"1-1","items":"0-2"},{"run":"2-1","items":"3"}]"#, "beyond"),
             // Far beyond: refused before anything is counted through.
             (#"[{"run":"1-1","items":"0-9999999999999999"}]"#, "beyond"),
             (#"[{"run":"1-1","items":"0-1"},{"run":"2-1","items":"1-2"}]"#, "twice"),

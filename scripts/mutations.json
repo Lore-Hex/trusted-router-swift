@@ -38,7 +38,7 @@
     "name": "der-data-indices",
     "file": "Sources/TrustedRouter/Attestation/DER.swift",
     "before": "var bytes = Array(unsigned)",
-    "after": "var bytes = unsigned",
+    "after": "var bytes = Array(unsigned[unsigned.startIndex..<unsigned.count])",
     "test": "DERTests/testIntegerNormalizesMultipleZerosAndSlicedData"
   },
   {
@@ -122,7 +122,7 @@
     "name": "receipt-stream-data-indices",
     "file": "Sources/TrustedRouter/Receipts/ReceiptVerification.swift",
     "before": "let stream = Data(suppliedStream)",
-    "after": "let stream = suppliedStream",
+    "after": "let stream = Data(suppliedStream[suppliedStream.startIndex..<suppliedStream.count])",
     "test": "ReceiptVerificationTests/testStreamVerificationAcceptsNonzeroDataIndices"
   },
   {
@@ -2396,8 +2396,8 @@
   {
     "name": "sealed bytes: a kept index beyond the count",
     "file": "Sources/TrustedRouter/Batches/SealedBytes.swift",
-    "before": "guard range.upperBound < Int64(count) else {",
-    "after": "guard range.upperBound <= Int64(count) else {",
+    "before": "                    throw SealedFormatError.invalidValue(\"kept names an index beyond count\")\n",
+    "after": "                    return\n",
     "test": "SealedFormatTests/testTheKeptRunsNameEachIndexOnce"
   },
   {
@@ -2691,7 +2691,7 @@
     "name": "sealed JSON: a character that is cut",
     "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
     "before": "guard bytes.count - place >= length, second.contains(bytes[place + 1]) else { return false }",
-    "after": "guard bytes.count - place >= 2, second.contains(bytes[place + 1]) else { return false }",
+    "after": "guard bytes.count - place >= length else { return true }\n            guard second.contains(bytes[place + 1]) else { return false }",
     "test": "SealedJSONTests/testValidUTF8"
   },
   {
@@ -2823,8 +2823,8 @@
   {
     "name": "sealed JSON: the depth of a text",
     "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
-    "before": "            guard open.count < SealedJSON.maxDepth else { return nil }\n",
-    "after": "",
+    "before": "guard open.count < SealedJSON.maxDepth else { return nil }",
+    "after": "guard open.count <= SealedJSON.maxDepth else { return nil }",
     "test": "SealedJSONTests/testLengthDepthAndNumberOfValuesAreBounded"
   },
   {
@@ -2889,13 +2889,6 @@
     "before": "isPlain = canonical(node, to: &out) && isPlain",
     "after": "isPlain = canonical(node, to: &out)",
     "test": "SealedRootUpdateTests/testARootOfAnotherFormIsRefused"
-  },
-  {
-    "name": "sealed JSON: no call within a call for each level that is read",
-    "file": "Sources/TrustedRouter/Batches/SealedJSON.swift",
-    "before": "    private func walk(sorted: Bool = false, _ visit: (Place) -> Void) {\n",
-    "after": "    private func walk(sorted: Bool = false, _ visit: (Place) -> Void) {\n        guard var begun = SealedWalk(node, text: text, sorted: sorted) else { return visit(.single(node)) }\n        visit(.begins(isObject: begun.isObject, count: begun.count))\n        while let (name, value) = begun.next(text) {\n            if let name { visit(.name(name)) }\n            SealedValue(text: text, node: value).walk(sorted: sorted, visit)\n        }\n        visit(.ends(isObject: begun.isObject))\n    }\n\n    private func unused(sorted: Bool = false, _ visit: (Place) -> Void) {\n",
-    "test": "SealedDepthTests/testTheDeepestTextTakesNoStack"
   },
   {
     "name": "sealed JSON: an empty list is a level",
@@ -3259,7 +3252,7 @@
     "file": "Sources/TrustedRouter/Batches/SealedHPKE.swift",
     "before": "guard base.count == 12, sequence < .max else { throw SealedCryptoFailure() }",
     "after": "guard base.count == 12 else { throw SealedCryptoFailure() }",
-    "test": "SealedHPKETests/testASenderIsClosedByAMessageThatFailed"
+    "test": "SealedHPKETests/testInputsOfAnotherLengthAndTheEndOfTheNumbersAreRefused"
   },
   {
     "name": "sealed HPKE: a number for each message",
@@ -3707,7 +3700,7 @@
     "file": "Sources/TrustedRouter/Batches/BatchRequest.swift",
     "before": "while let optional = value as? any OptionalValue {",
     "after": "if let optional = value as? any OptionalValue {",
-    "test": "SealedDepthTests/testAnOptionalWithinManyOthersTakesNoStack"
+    "test": "BatchRequestTests/testAnOptionalIsWhatItHoldsAndAnEmptyOneIsNull"
   },
   {
     "name": "batch request: an item that prints nothing",
@@ -3715,13 +3708,6 @@
     "before": "enum Item: Sendable, ContentNotShown {",
     "after": "enum Item: Sendable {",
     "test": "SealedJobTests/testNothingInsideTheLibraryShowsTheTextThatItHolds"
-  },
-  {
-    "name": "batch request: no call within a call for each level that is written",
-    "file": "Sources/TrustedRouter/Batches/BatchRequest.swift",
-    "before": "    private mutating func write(_ whole: Any, depth: Int) throws {\n",
-    "after": "    private mutating func write(_ whole: Any, depth: Int) throws {\n        guard out.count <= Self.limit else { throw BatchRequest.Refusal.tooLong }\n        guard let begun = try begin(whole) else { return }\n        guard depth < SealedJSON.maxDepth else { throw BatchRequest.Refusal.tooDeep }\n        add(begun.names == nil ? \"[\" : \"{\")\n        for (place, value) in begun.values.enumerated() {\n            if place > 0 { add(\",\") }\n            if let names = begun.names {\n                write(names[place])\n                add(\":\")\n            }\n            try write(value, depth: depth + 1)\n        }\n        add(begun.names == nil ? \"]\" : \"}\")\n    }\n\n    private mutating func unused(_ whole: Any, depth: Int) throws {\n",
-    "test": "SealedDepthTests/testTheDeepestRequestTakesNoStack"
   },
   {
     "name": "batch request: what is written of a request prints nothing",
