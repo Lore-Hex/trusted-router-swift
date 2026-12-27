@@ -9,7 +9,7 @@ import FoundationNetworking
 /// Compile-time constants for the SDK: version, default endpoints, and models.
 public enum TrustedRouterConstants {
     /// SDK version reported in client metadata.
-    public static let version = "0.10.0"
+    public static let version = "0.10.1"
 
     // Use `compiler` rather than `swift`: this identity describes the
     // compiler/toolchain that built the SDK, while `swift` tests the selected
@@ -47,6 +47,10 @@ public enum TrustedRouterConstants {
     public static let defaultStatusURL = "https://status.trustedrouter.com/status.json"
     /// Default regional health-probe timeout, in seconds.
     public static let defaultRegionProbeTimeout: TimeInterval = 1.5
+    /// How long `messages` and `responses` wait by default, in seconds. They are not
+    /// streamed, so nothing arrives before the whole answer, and the gateway allows an
+    /// answer an hour. A `URLSession` would stop after a minute.
+    public static let defaultAnswerTimeout: TimeInterval = 3600
     /// Regional inference gateways eligible for affinity and failover.
     public static let regionBaseURLs = [
         "https://api-us-central1.quillrouter.com/v1",

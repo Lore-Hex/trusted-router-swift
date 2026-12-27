@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1
+
+- `messages` and `responses` wait up to an hour for their answer. They gave up after a
+  minute, the limit of a `URLSession`, though the gateway allows an answer an hour, and
+  nothing of it arrives before it is complete. The limit is for each attempt. A `timeout`
+  in `PerCallOptions` counts as before, and so does a `timeoutIntervalForRequest` of your
+  session that is not the system's 60 seconds. Every other call keeps its limit;
+  `chatCompletions` and `fusion` read a stream, so a long answer never needed more there.
+  The new `TrustedRouterConstants.defaultAnswerTimeout` is the hour.
+
 ## 0.10.0
 
 - End-to-end encrypted batches, as `client.batches`. `create` checks the gateway's

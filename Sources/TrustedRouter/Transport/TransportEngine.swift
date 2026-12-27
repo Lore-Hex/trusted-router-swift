@@ -292,6 +292,18 @@ extension TrustedRouter {
         return effective
     }
 
+    /// The options of a call that is silent until its whole answer is there. It gets the
+    /// time that an answer may take, unless the call or the caller's session has a limit.
+    func wholeAnswerOptions(_ options: PerCallOptions) -> PerCallOptions {
+        var effective = automaticIdempotencyOptions(options)
+        let sessionLimit = transportURLSession.configuration.timeoutIntervalForRequest
+        if effective.timeout == nil,
+           sessionLimit == URLSessionConfiguration.default.timeoutIntervalForRequest {
+            effective.timeout = TrustedRouterConstants.defaultAnswerTimeout
+        }
+        return effective
+    }
+
     private func isReplayable(method: String, options: PerCallOptions) -> Bool {
         if ["GET", "HEAD", "OPTIONS"].contains(method.uppercased()) {
             return true
