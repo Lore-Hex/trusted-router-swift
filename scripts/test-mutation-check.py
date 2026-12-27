@@ -31,10 +31,12 @@ def said_on_linux(word):
 
 
 STARTED, PASSED, FAILED = said("started"), said("started") + said("passed"), said("started") + said("failed")
-FILES = {"rule.swift": b"let rule = true\r\n", "number.swift": b"let number = 1\r\n"}
+FILES = {"Package.swift": b"// made\n", "Tests/unit.swift": b"// made\n",
+         "Sources/rule.swift": b"let rule = true\r\n", "Sources/number.swift": b"let number = 1\r\n"}
+FIXTURE = f"{gate.BUILT}/TrustedRouter_TrustedRouterTests.bundle/made/fixture.json"
 ROWS = [{"name": name, "file": file, "before": before, "after": after, "test": "UnitTests/testRule"}
         for name, file, before, after in [
-            ("the rule", "rule.swift", "true", "false"), ("the number", "number.swift", "1", "2")]]
+            ("the rule", "Sources/rule.swift", "true", "false"), ("the number", "Sources/number.swift", "1", "2")]]
 SIGNALS = range(1, 32)
 
 
@@ -43,31 +45,29 @@ class MutationGateTests(unittest.TestCase):
 
     def run_gate(self, answers, *words, rows=ROWS[:1]):
         """Runs the gate on made files. Each of its commands gets the next of these answers: a status, an output, and
-        what else happens to the file that the tests read."""
+        what else happens in the folder meanwhile."""
         with tempfile.TemporaryDirectory() as folder:
             root, saved = Path(folder) / "root", Path(folder) / "saved"
-            for made in [root, saved]:
-                made.mkdir()
+            for made in [saved, root / "Sources", root / "Tests", (root / FIXTURE).parent]:
+                made.mkdir(parents=True)
             for name, text in FILES.items():
                 (root / name).write_bytes(text)
             manifest = root / "mutations.json"
             manifest.write_text(json.dumps(rows))
-            fixture = root / gate.BUILT / "TrustedRouter_TrustedRouterTests.bundle/made/fixture.json"
-            fixture.parent.mkdir(parents=True)
             left, self.commands, self.sources = list(answers), [], []
 
             def sources():
-                return {name: (root / name).read_bytes() for name in FILES}
+                return {name: (root / name).read_bytes() for name in FILES if (root / name).exists()}
 
             def run(command, _limit):
                 self.commands.append("build" if "build" in command else "test")
                 self.sources.append(sources())
                 if self.commands[-1] == "build":
                     # What is missing or changed is put back, as by the real one.
-                    fixture.write_text("{}")
+                    (root / FIXTURE).write_text("{}")
                 status, output, *others = left.pop(0)
                 for other in others:
-                    other(fixture)
+                    other(root)
                 return status, output
 
             output, error = io.StringIO(), None
@@ -80,7 +80,8 @@ class MutationGateTests(unittest.TestCase):
                     gate.main()
                 except SystemExit as stopped:
                     error = str(stopped)
-            self.assertEqual(sources(), FILES)
+            for row in rows:
+                self.assertEqual((root / row["file"]).read_bytes(), FILES[row["file"]])
             self.assertEqual(left, [])
             self.output = output.getvalue()
             return error
@@ -116,8 +117,9 @@ class MutationGateTests(unittest.TestCase):
         self.assertIsNone(self.run_gate([*unchanged, BUILT, (1, FAILED), BUILT, (1, FAILED), *unchanged], rows=ROWS))
         self.assertIn("2 of 2 mutations were run, and each was noticed\n", self.output)
         self.assertEqual(self.commands, ["build", "test"] * 4)
-        first, second = {"rule.swift": b"let rule = false\r\n"}, {"number.swift": b"let number = 2\r\n"}
-        expected = [FILES, {**FILES, **first}, {**FILES, **second}, FILES]
+        first = {**FILES, "Sources/rule.swift": b"let rule = false\r\n"}
+        second = {**FILES, "Sources/number.swift": b"let number = 2\r\n"}
+        expected = [FILES, first, second, FILES]
         self.assertEqual(self.sources, [files for files in expected for _ in range(2)])
         # A row that is not noticed fails the gate, and the others are still run.
         error = self.run_gate([*unchanged, BUILT, (0, PASSED), BUILT, (1, FAILED), *unchanged], rows=ROWS)
@@ -128,8 +130,8 @@ class MutationGateTests(unittest.TestCase):
         for answer in [(1, FAILED), (None, PASSED), (-15, PASSED), (0, STARTED), (0, "")]:
             self.assertIn("BASELINE FAILED", self.run_gate([BUILT, answer]))
             self.assertEqual(self.sources, [FILES] * 2)
-        error = self.run_gate([BUILT, (0, PASSED, Path.unlink)])
-        self.assertEqual(error, "BASELINE without the files that the tests read")
+        error = self.run_gate([BUILT, (0, PASSED, lambda root: (root / FIXTURE).unlink())])
+        self.assertEqual(error, "BASELINE without the fixtures that a build puts beside the tests")
 
     def test_no_result_counts_unless_every_test_passes_after_the_last_row_too(self):
         for last in [[(1, "")], [(None, "")], [BUILT, (1, FAILED)], [BUILT, (None, PASSED)], [BUILT, (-15, PASSED)],
@@ -138,12 +140,29 @@ class MutationGateTests(unittest.TestCase):
             self.assertTrue(error.startswith("NONE OF THESE RESULTS COUNTS: BASELINE "), error)
             self.assertNotIn("were run, and each was noticed", self.output)
 
-    def test_a_failure_counts_only_when_the_tests_can_read_what_they_read_before(self):
-        # The build after the row puts the file back, so that every test passes after the last row all the same.
-        for other in [Path.unlink, lambda file: file.write_text("[]"), lambda file: (file.parent / "more").touch()]:
+    def test_a_failure_counts_only_when_the_row_alone_has_changed_a_file(self):
+        def grown(name):
+            def other(root):
+                (root / name).parent.mkdir(exist_ok=True)
+                with (root / name).open("ab") as file:
+                    file.write(b"\n")
+            return other
+
+        there = [*FILES, FIXTURE]
+        new = ["Package@swift-6.0.swift", "Sources/more.swift", "Tests/made/more.json", f"{FIXTURE}.more"]
+        others = [(name, lambda root, name=name: (root / name).unlink()) for name in there]
+        for name, other in others + [(name, grown(name)) for name in there + new]:
             word = self.judged(BUILT, (1, FAILED, other))
-            self.assertEqual(word, "INVALID mutation (a file that the tests read has changed)")
+            self.assertEqual(word, f"INVALID mutation (something else has changed {name})")
             self.assertIn(FAILED, self.output)
+        # Just after the first run, or during the row's test. The next row writes the file back, so that every test
+        # passes again after the last one.
+        other = grown("Sources/number.swift")
+        for first, row in [[(0, PASSED, other), (1, FAILED)], [(0, PASSED), (1, FAILED, other)]]:
+            error = self.run_gate([BUILT, first, BUILT, row, BUILT, (1, FAILED), BUILT, (0, PASSED)], rows=ROWS)
+            word = "INVALID mutation (something else has changed Sources/number.swift)"
+            self.assertEqual(error, f"1 of 2 mutations:\n{word}: the rule (UnitTests/testRule)")
+            self.assertIn("\nNOTICED the number (", self.output)
 
     def test_a_test_that_fails_notices_the_change_and_one_that_passes_does_not(self):
         self.assertEqual(self.judged(BUILT, (1, FAILED)), "NOTICED")

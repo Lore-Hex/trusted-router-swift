@@ -1243,7 +1243,7 @@
     "file": "Sources/TrustedRouter/Batches/SealedTrust.swift",
     "before": "age.partialValue >= limit else { return nil }",
     "after": "false else { return nil }",
-    "test": "SealedTrustTests/testAnUpdateIsCountedFromItsEndAndAlsoWhenNoRootCanBeRead"
+    "test": "SealedTrustTests/testTheRootIsUpdatedAtTheFirstCheckThenAfterTwelveHoursOrWhenTheClockWentBack"
   },
   {
     "name": "sealed trust: an update when the clock has gone back",

@@ -8,8 +8,12 @@ chosen rows, --shard I/N runs the ones whose place is I-1 modulo N, so the shard
 
 A row is noticed when its test fails, and by nothing else. Whatever ends the
 process, a crash too, can have another cause than the change, so the gate fails.
-A failure can have another cause as well. So the files that the tests read have to
-stay as they were built first, and all tests have to pass again after the last row.
+A failure can have another cause as well. So after a row's test every file that
+the build and the tests read has to be what it was in the first run, but for the
+row's own edit, and after the last row all tests have to pass again. Not covered
+are the built tests themselves, which each row changes, and what a test takes from
+the machine: its clock, its loopback network, its security services, and the folder
+for temporary files, where the tests write and read their own.
 """
 import argparse
 import json
@@ -86,14 +90,16 @@ def baseline(tests, before=""):
         raise SystemExit(f"{before}BASELINE FAILED or test not discovered: {failing}\n{output}")
 
 
-def fixtures():
-    """The files that the tests read, as they lie built: in a .bundle, on Linux in .resources."""
-    found = (ROOT / BUILT).glob("TrustedRouter_TrustedRouterTests.*/**/*")
+def picture():
+    """Every file that the build and the tests read, with its bytes. The last are the built fixtures, whose folder ends
+    in .bundle, and on Linux in .resources."""
+    found = [*ROOT.glob("Package*"), *ROOT.glob("Sources/**/*"), *ROOT.glob("Tests/**/*"),
+             *(ROOT / BUILT).glob("TrustedRouter_TrustedRouterTests.*/**/*")]
     return {path: path.read_bytes() for path in found if path.is_file()}
 
 
-def judge(item, files):
-    """Builds the library with the row's change, and says what its test makes of it, given these files to read."""
+def judge(item, expected):
+    """Builds the library with the row's change, and says what its test makes of it if the files are as expected."""
     status, output = build()
     if status is None:
         # The tests that lie there are those of another row.
@@ -110,9 +116,11 @@ def judge(item, files):
         return f"NOT ENDED within {ROW_LIMIT} s", output
     if status < 0:
         return f"ENDED by signal {-status}", output
-    # The next build puts a missing file back, so the tests after the last row would not show it.
-    if fixtures() != files:
-        return "INVALID mutation (a file that the tests read has changed)", output
+    # A later row or build can put such a file back, and then the tests after the last row pass.
+    now = picture()
+    others = sorted(str(path.relative_to(ROOT)) for path in {*now, *expected} if now.get(path) != expected.get(path))
+    if others:
+        return f"INVALID mutation (something else has changed {', '.join(others)})", output
     found = outcome(item["test"], output)
     if found == "failed":
         return "NOTICED", output
@@ -196,17 +204,18 @@ def main():
     try:
         tests = sorted({item["test"] for item in chosen})
         baseline(tests)
-        files = fixtures()
-        if not files:
-            raise SystemExit("BASELINE without the files that the tests read")
+        first = {**picture(), **{ROOT / name: original for name, original in originals.items()}}
+        if not any(ROOT / BUILT in path.parents for path in first):
+            raise SystemExit("BASELINE without the fixtures that a build puts beside the tests")
         print(f"{len(tests)} tests pass without a change ({time.monotonic() - started:.2f}s)", flush=True)
         for item in chosen:
             path = ROOT / item["file"]
             original = originals[item["file"]]
+            edited = original.replace(item["before"].encode(), item["after"].encode(), 1)
             mutation_started = time.monotonic()
             try:
-                path.write_bytes(original.replace(item["before"].encode(), item["after"].encode(), 1))
-                word, output = judge(item, files)
+                path.write_bytes(edited)
+                word, output = judge(item, {**first, path: edited})
             finally:
                 path.write_bytes(original)
             line = f"{word} {item['name']} ({time.monotonic() - mutation_started:.2f}s)"
