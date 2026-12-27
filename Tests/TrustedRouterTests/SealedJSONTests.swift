@@ -157,7 +157,21 @@ final class SealedJSONTests: XCTestCase {
         XCTAssertGreaterThan(valid, 10)
     }
 
-    func testLengthDepthAndNumberOfValuesAreBounded() {
+    /// The gateway's answer to a read of a finished Pool order of so many requests, each kept from a run of its own,
+    /// with its long texts left empty.
+    private func readOfPoolOrder(_ requests: Int) throws -> [UInt8] {
+        let cases = SealedVectors.file("answers.json")["cases"].entries
+        let order = try XCTUnwrap(cases.first { $0["name"].text == "pool-x25519" })["read_response_json"].text
+        let short = order.replacingOccurrences(of: #""[^"]{40,}""#, with: "\"\"", options: .regularExpression)
+        var read = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(short.utf8)) as? [String: Any])
+        var summary = try XCTUnwrap(read["final"] as? [String: Any])
+        summary["kept"] = [Any](repeating: try XCTUnwrap((summary["kept"] as? [Any])?.first), count: requests)
+        read["final"] = summary
+        read["results"] = [Any](repeating: try XCTUnwrap((read["results"] as? [Any])?.first), count: requests)
+        return Array(try JSONSerialization.data(withJSONObject: read))
+    }
+
+    func testLengthDepthAndNumberOfValuesAreBounded() throws {
         let nested = { (depth: Int) in String(repeating: "[", count: depth) + "1" + String(repeating: "]", count: depth) }
         XCTAssertNotNil(read(nested(SealedJSON.maxDepth)))
         XCTAssertNil(read(nested(SealedJSON.maxDepth + 1)))
@@ -181,12 +195,15 @@ final class SealedJSONTests: XCTestCase {
             XCTAssertNotNil(SealedJSON.read(Array(text.utf8), maxValues: values), "\(values)")
             XCTAssertNil(SealedJSON.read(Array(text.utf8), maxValues: values - 1), "\(values)")
         }
-        // The answers of as many requests as a batch can have fit into one read, with as much room again.
-        let answers = SealedVectors.file("answers.json")["cases"].entries.flatMap { $0["answers"].entries }
-        XCTAssertFalse(answers.isEmpty)
-        for answer in answers {
-            XCTAssertNotNil(SealedJSON.read(
-                answer["returned_json"].utf8, maxValues: SealedJSON.maxValues / SealedLimits.requests / 2))
+        // The gateway's largest answer is read: all of a Pool order with as many requests as a batch can have.
+        for requests in [100, SealedLimits.requests] {
+            let order = try readOfPoolOrder(requests)
+            let values = 63 * requests + 134
+            XCTAssertNotNil(SealedJSON.read(order, maxValues: values))
+            XCTAssertNil(SealedJSON.read(order, maxValues: values - 1))
+            let read = try SealedAnswers.read(order, "read answer")
+            XCTAssertEqual(read["final"]?["kept"]?.list?.count, requests)
+            XCTAssertEqual(read["results"]?.list?.count, requests)
         }
         let list = Array("[1,[2],3]".utf8)
         XCTAssertNotNil(SealedJSON.read(list, maxText: list.count))

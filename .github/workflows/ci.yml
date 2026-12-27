@@ -35,6 +35,8 @@ jobs:
         run: python3 scripts/consumer-mutation-check.py --scratch-path .build
       - name: Test
         run: swift test
+      - name: The mutation gate's own tests
+        run: python3 scripts/test-mutation-check.py -v
       # The rows about batches have a workflow of their own.
       - name: Boundary mutation gate
         run: scripts/mutation-check.sh --without Sources/TrustedRouter/Batches/

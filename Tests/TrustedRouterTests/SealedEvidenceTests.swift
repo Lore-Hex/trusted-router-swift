@@ -489,7 +489,13 @@ final class SealedEvidenceTests: XCTestCase {
         var readings = times
         var decided = Decided(checker: checker, left: 0)
         do {
-            try checker.decide(key, clock: { readings.removeFirst() }, then: {
+            try checker.decide(key, clock: {
+                guard !readings.isEmpty else {
+                    XCTFail("the clock is read once more")
+                    return now
+                }
+                return readings.removeFirst()
+            }, then: {
                 decided.made += 1
                 try then()
             })

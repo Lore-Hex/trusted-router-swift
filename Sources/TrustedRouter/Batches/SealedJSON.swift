@@ -377,8 +377,9 @@ enum SealedJSON {
     static let maxDepth = 256
     /// How many values a text may hold. What takes far more memory than the few
     /// bytes that can spell it counts as more of them: an object as 21, a list as
-    /// 3, and a member's name as 2 beside its value. The largest answer of the
-    /// gateway, one of 50,000 requests, comes to some 1,800,000.
+    /// 3, and a member's name as 2 beside its value. The gateway's largest answer
+    /// is that to a read of 50,000 requests. It comes to some 1,800,000 for a managed
+    /// batch, and to some 3,200,000 for a Pool order with a run for each request.
     static let maxValues = 4_000_000
     /// The same for an opened answer, which the gateway has signed: a long list
     /// of embeddings has millions of numbers.

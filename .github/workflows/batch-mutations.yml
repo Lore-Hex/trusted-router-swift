@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/batch-mutations.yml
       - scripts/mutation*
+      - scripts/test-mutation-check.py
       - Sources/TrustedRouter/Batches/**
       - Tests/TrustedRouterTests/Batch*
       - Tests/TrustedRouterTests/Sealed*
@@ -45,6 +46,8 @@ jobs:
         SealedFiles SealedJobRecord SealedStored
     steps:
       - uses: actions/checkout@v4
+      - name: The mutation gate's own tests
+        run: python3 scripts/test-mutation-check.py -v
       - name: Boundary mutation gate
         run: >-
           scripts/mutation-check.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}

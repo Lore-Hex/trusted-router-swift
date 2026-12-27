@@ -254,11 +254,24 @@ final class SealedVectorTests: XCTestCase {
     private static let details = SealedVectors.file("receipt-refusal-detail.json")
     private static let answers = SealedVectors.file("answers.json")
 
-    /// The result key of a case, where this library can use it.
-    private func recipient(_ name: String) throws -> SealedOpen? {
+    /// The private half of a case's result key, where this library can use it.
+    private func resultHalf(_ name: String) throws -> [UInt8]? {
         let entry = try XCTUnwrap(Self.answers["cases"].entries.first { $0["name"].text == name })
         let key = entry["result_key"]
-        return key["suite"].text == SealedVectors.x25519 ? SealedVectors.opens(with: key["private_hex"].hex) : nil
+        return key["suite"].text == SealedVectors.x25519 ? key["private_hex"].hex : nil
+    }
+
+    /// What is derived for one HPKE message: from its enc the shared secret, and the key schedule from that. Only where
+    /// the vectors do not give the private half of the message's key does the schedule start from their secret alone.
+    private func expectSchedule(_ hpke: Vector, enc: [UInt8], info: [UInt8], _ privateHalf: [UInt8]?) throws {
+        let given = hpke["shared_secret_hex"].hex
+        if let privateHalf {
+            XCTAssertEqual(try SealedHPKE.decapsulate(enc, privateHalf: privateHalf), given, hpke.path)
+        }
+        let schedule = try SealedHPKE.schedule(shared: given, info: info)
+        XCTAssertEqual(schedule.key, hpke["key_hex"].hex, hpke.path)
+        XCTAssertEqual(schedule.baseNonce, hpke["base_nonce_hex"].hex, hpke.path)
+        XCTAssertEqual(schedule.exporter, hpke["exporter_secret_hex"].hex, hpke.path)
     }
 
     private func receiptsAndRefusals(_ entry: Vector) throws {
@@ -360,15 +373,27 @@ final class SealedVectorTests: XCTestCase {
                 view.batchId, view.headerHash, enc: value.checkedBytes("enc"),
                 ciphertext: value.checkedBytes("ciphertext")),
             detail["signature_message_hex"].hex)
-        let open = try recipient(entry["name"].text)
+        let enc = try value.checkedBytes("enc")
+        XCTAssertEqual(enc, detail["hpke"]["enc_b64"].base64)
+        let resultKey = try resultHalf(entry["name"].text)
+        let open = resultKey.map(SealedVectors.opens)
         let verified = try SealedReply.detail(view, raw)
         if let open {
+            try expectSchedule(detail["hpke"], enc: enc, info: detail["info_hex"].hex, resultKey)
             let shown = try verified.open(try await open(verified.enc))
             XCTAssertEqual(shown, SealedAnswers.Detail(
                 index: detail["index"].number, rule: detail["rule"].text, message: detail["message"].text))
         }
         for other in entry.inside("validation_detail.details_that_must_not_be_shown") {
             let (batch, reason) = (entry[other["checked_by"].text], other["expect"]["reason"].text)
+            if other.has("hpke") {
+                let enc = try SealedSchema.sealedDetail.read(other["detail_json"].utf8).checkedBytes("enc")
+                XCTAssertEqual(enc, other["hpke"]["enc_b64"].base64, other["variant"].text)
+                // One is the detail of another batch of the same client, as it was made for that batch.
+                let made = entry[other["variant"].text == "detail_of_another_batch" ? "another_batch" : "this_batch"]
+                let info = try SealedMessages.detailInfo(made["batch_id"].text, made["header_hash_hex"].text)
+                if let resultKey { try expectSchedule(other["hpke"], enc: enc, info: info, resultKey) }
+            }
             let read = { try SealedReply.detail(try SealedVectors.view(batch), other["detail_json"].utf8) }
             // Only a wrong plaintext is found by opening it. All else is refused before.
             guard reason == "detail_plaintext" else {
@@ -416,7 +441,7 @@ final class SealedVectorTests: XCTestCase {
             XCTAssertEqual(code, entry["expect"]["code"].text)
         }
         guard case .detail(let detail) = checked else { return nil }
-        guard let open = try recipient(name) else { return SealedVectors.noXWing }
+        guard let open = try resultHalf(name).map(SealedVectors.opens) else { return SealedVectors.noXWing }
         let shown = try detail.open(try await open(detail.enc))
         XCTAssertFalse(shown.rule.isEmpty)
         return nil
@@ -431,10 +456,10 @@ final class SealedVectorTests: XCTestCase {
         XCTAssertEqual(view.count, entry["count"].number)
         XCTAssertEqual(view.binding.epoch, entry["epoch"].text)
         let key = entry["result_key"]
-        let isX25519 = key["suite"].text == SealedVectors.x25519
-        if isX25519 {
-            XCTAssertEqual(try SealedHPKE.privateHalf(seed: key["seed_hex"].hex), key["private_hex"].hex)
-            XCTAssertEqual(try SealedCrypto.x25519Public(key["private_hex"].hex), key["public_b64"].base64)
+        let resultKey = try resultHalf(entry["name"].text)
+        if let resultKey {
+            XCTAssertEqual(try SealedHPKE.privateHalf(seed: key["seed_hex"].hex), resultKey)
+            XCTAssertEqual(try SealedCrypto.x25519Public(resultKey), key["public_b64"].base64)
         }
         let summary = entry["summary"]
         XCTAssertEqual(
@@ -450,26 +475,28 @@ final class SealedVectorTests: XCTestCase {
             XCTAssertEqual(
                 try SealedMessages.answer(place, enc: returned.enc, ciphertext: returned.ciphertext),
                 answer["signature_message_hex"].hex)
-            guard isX25519 else { continue }
-            try expectSchedule(answer["hpke"], answer["info_hex"].hex)
+            XCTAssertEqual(returned.enc, answer["hpke"]["enc_b64"].base64)
+            guard let resultKey else { continue }
+            try expectSchedule(answer["hpke"], enc: returned.enc, info: answer["info_hex"].hex, resultKey)
         }
+        let other = entry["extra_summaries"]["summary-of-another-batch"]
+        let otherBatch = Vector(raw: try JSONSerialization.jsonObject(with: Data(other.utf8)), path: other.path)
         for (name, hpke) in zip(entry["extra_answers_hpke"].names, entry.inside("extra_answers_hpke")) {
             let extra = try SealedAnswers.answer(
                 try XCTUnwrap(SealedJSON.read(entry["extra_answers"][name].utf8)).value)
             XCTAssertEqual(extra.enc, hpke["enc_b64"].base64, name)
-            // The other batch's header is not here.
-            guard isX25519, name != "answer-1-of-another-batch" else { continue }
-            try expectSchedule(hpke, try SealedMessages.answerInfo(SealedMessages.Place(
-                batchId: view.batchId, headerHash: view.headerHash, index: Int(extra.index), count: view.count,
-                run: extra.run)))
+            guard let resultKey else { continue }
+            var (batchId, headerHash, count) = (view.batchId, view.headerHash, view.count)
+            if name == "answer-1-of-another-batch" {
+                (batchId, headerHash) = (otherBatch["batch_id"].text, otherBatch["header_hash"].text)
+                count = otherBatch["count"].number
+            }
+            let info = try SealedMessages.answerInfo(SealedMessages.Place(
+                batchId: batchId, headerHash: headerHash, index: Int(extra.index), count: count, run: extra.run))
+            // The other result key is not in the vectors.
+            let isToAnotherKey = name == "answer-1-sealed-to-another-key"
+            try expectSchedule(hpke, enc: extra.enc, info: info, isToAnotherKey ? nil : resultKey)
         }
-    }
-
-    private func expectSchedule(_ hpke: Vector, _ info: [UInt8]) throws {
-        let schedule = try SealedHPKE.schedule(shared: hpke["shared_secret_hex"].hex, info: info)
-        XCTAssertEqual(schedule.key, hpke["key_hex"].hex)
-        XCTAssertEqual(schedule.baseNonce, hpke["base_nonce_hex"].hex)
-        XCTAssertEqual(schedule.exporter, hpke["exporter_secret_hex"].hex)
     }
 
     private func read(_ json: [UInt8]) throws -> (summary: [UInt8], answers: [SealedReturnedAnswer]) {
@@ -478,7 +505,7 @@ final class SealedVectorTests: XCTestCase {
 
     private func finishedJob(_ entry: Vector) async throws -> String? {
         let view = try SealedVectors.view(entry, signer: entry["signing_key"].text)
-        let open = try recipient(entry["name"].text)
+        let open = try resultHalf(entry["name"].text).map(SealedVectors.opens)
         var texts = ["summary": entry["summary"]["json"].text]
         for answer in entry["answers"].entries { texts["answer-\(answer["index"].number)"] = answer["returned_json"].text }
         for extra in ["extra_summaries", "extra_answers"] {
@@ -555,6 +582,14 @@ final class SealedVectorTests: XCTestCase {
         let document = try SealedAnswers.read(partial["read_json"].utf8, "read answer")
         let answers = try XCTUnwrap(document["results"]?.list).map { try SealedAnswers.answer($0) }
         return (try SealedVectors.view(batch, signer: batch["signing_key"].text), batch, answers)
+    }
+
+    func testAPartialReadIsEvidenceThatTheBatchWasAccepted() throws {
+        let partial = Self.answers["partial_read"]
+        let read = SealedHTTPAnswer(
+            status: partial["status"].number, retryAfter: nil, body: partial["read_json"].utf8)
+        XCTAssertTrue(partial["expect"]["evidence_of_acceptance"].flag)
+        XCTAssertEqual(try SealedCall.proof(in: .answer(read), try partialAnswers().view)?.kind, .answer)
     }
 
     private func partialReadOpened(_ entry: Vector) async throws {

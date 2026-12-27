@@ -2,9 +2,12 @@
 """Run recorded, one-at-a-time mutations. Restoration never uses git.
 
 Words choose the rows whose file or name holds one of them, and --without leaves
-out those that hold its word. Of the chosen rows, --shard I/N runs the ones whose
-place is I-1 modulo N, so the shards 1/N to N/N run each of them once. It is an
-error when none is run.
+out those that hold its word. A word that no row holds is refused. Of the chosen
+rows, --shard I/N runs the ones whose place is I-1 modulo N, so the shards 1/N to
+N/N run each of them once. It is an error when none is run.
+
+A row is noticed when its test fails, or when the process ends by a signal of
+CRASHES while that test runs. Everything else is a problem, and the gate fails.
 """
 import argparse
 import json
@@ -20,6 +23,8 @@ MANIFEST = ROOT / "scripts/mutations.json"
 # Seconds for a build or for the tests before any change, and for the test of one row,
 # which a changed library can leave waiting for ever.
 LIMIT, ROW_LIMIT = 1200, 120
+# The signals by which a process ends through its own fault. Some rows take away what keeps the library from one.
+CRASHES = {signal.SIGILL, signal.SIGTRAP, signal.SIGABRT, signal.SIGBUS, signal.SIGSEGV}
 
 
 def restore(saved):
@@ -63,24 +68,55 @@ def outcome(test, output):
     return found[-1] if found else None
 
 
+def ended_by(status, output):
+    """The number of the signal that ended the tests, or None. `swift test` itself ends well and names it."""
+    if status is not None and status < 0:
+        return -status
+    named = re.findall(r"unexpected signal code (\d+)", output)
+    return int(named[-1]) if named else None
+
+
 def judge(item):
     """Builds the library with the row's change, and says what its test makes of it."""
     status, output = build()
-    if status:
-        return "INVALID mutation (it does not build)", output
-    status, output = run_tests([item["test"]], ROW_LIMIT)
     if status is None:
-        # To say where a test failed, XCTest asks Spotlight for debug symbols, and once in a while
-        # that does not answer for minutes. So what did not end has a second try.
+        # The tests that lie there are those of another row.
+        return f"NOT BUILT within {LIMIT} s", output
+    if status != 0:
+        return "INVALID mutation (it does not build)", output
+    for _ in range(2):
         status, output = run_tests([item["test"]], ROW_LIMIT)
-    # A change can also end the process while the test runs.
-    ended = status is not None and (status < 0 or "unexpected signal" in output)
-    found = outcome(item["test"], output)
+        ended = ended_by(status, output)
+        # What did not end, or was ended by something else, has a second try. To say where a test
+        # failed, XCTest asks Spotlight for debug symbols, which once in a while takes minutes.
+        if status is not None and (ended is None or ended in CRASHES):
+            break
     if status is None:
         return f"NOT ENDED within {ROW_LIMIT} s", output
-    if found == "failed" or (found == "started" and ended):
+    if ended is not None and ended not in CRASHES:
+        return f"INTERRUPTED by signal {ended}", output
+    found = outcome(item["test"], output)
+    if found == "failed":
         return "NOTICED", output
-    return ("SURVIVED" if found == "passed" else "INVALID mutation (its test did not run)"), output
+    if found == "started" and ended is not None:
+        return f"NOTICED (signal {ended})", output
+    if found == "passed":
+        return "SURVIVED", output
+    return f"INVALID mutation (its test did not {'end' if found else 'run'})", output
+
+
+def choose(mutations, words, without, shard):
+    """The rows of one shard. A word that no row holds was meant for some, which would be missed."""
+    def holds(item, word):
+        return word in item["file"] or word in item["name"]
+
+    for word in words if without is None else [*words, without]:
+        if not any(holds(item, word) for item in mutations):
+            raise SystemExit(f"No mutation holds the word {word!r}")
+    chosen = [item for item in mutations if not words or any(holds(item, word) for word in words)]
+    chosen = [item for item in chosen if without is None or not holds(item, without)]
+    place, shards = shard
+    return chosen[place - 1::shards]
 
 
 def shard(text):
@@ -115,12 +151,7 @@ def main():
         print(f"Pattern validation wall time: {time.monotonic() - started:.2f}s")
         return
 
-    def holds(item, word):
-        return word in item["file"] or word in item["name"]
-
-    place, shards = args.shard
-    chosen = [item for item in mutations if not args.words or any(holds(item, word) for word in args.words)]
-    chosen = [item for item in chosen if args.without is None or not holds(item, args.without)][place - 1::shards]
+    chosen = choose(mutations, args.words, args.without, args.shard)
     if not chosen:
         raise SystemExit("No mutation is chosen")
     index = {}
@@ -135,13 +166,14 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
-    problems = []
+    problems, crashed = [], 0
     try:
         # Every test has to pass, by its name, before anything is changed. One run shows it for all of them.
         tests = sorted({item["test"] for item in chosen})
         status, output = build()
-        if status:
-            raise SystemExit(f"BASELINE does not build\n{output}")
+        if status != 0:
+            word = "does not build" if status is not None else f"NOT BUILT within {LIMIT} s"
+            raise SystemExit(f"BASELINE {word}\n{output}")
         status, output = run_tests(tests, LIMIT)
         failing = [test for test in tests if outcome(test, output) != "passed"]
         if status != 0 or failing:
@@ -157,14 +189,16 @@ def main():
             finally:
                 path.write_bytes(original)
             line = f"{word} {item['name']} ({time.monotonic() - mutation_started:.2f}s)"
-            if word != "NOTICED":
+            crashed += word.startswith("NOTICED (")
+            if not word.startswith("NOTICED"):
                 # The other rows are still of interest, so the end of the run tells of all.
                 problems.append(f"{word}: {item['name']} ({item['test']})")
                 line += f"\n{output}"
             print(line, flush=True)
         if problems:
             raise SystemExit(f"{len(problems)} of {len(chosen)} mutations:\n" + "\n".join(problems))
-        print(f"{len(chosen)} of {len(mutations)} mutations were run, and each was noticed", flush=True)
+        print(f"{len(chosen)} of {len(mutations)} mutations were run, and each was noticed, "
+              f"{crashed} by a crash in their test", flush=True)
     finally:
         for relative, original in originals.items():
             (ROOT / relative).write_bytes(original)
