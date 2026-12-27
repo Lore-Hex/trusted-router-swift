@@ -94,7 +94,9 @@ final class AnswerTimeoutTests: XCTestCase {
             let ofAnyCall = try await limit(session: 7) { client, _ in _ = try await client.models() }
             XCTAssertEqual(ofSession, ofAnyCall, name)
         }
-        XCTAssertNil(try client(session: 7).wholeAnswerOptions(PerCallOptions()).timeout)
+        for session: TimeInterval in [7, 120, 7200] {
+            XCTAssertNil(try client(session: session).wholeAnswerOptions(PerCallOptions()).timeout)
+        }
     }
 
     func testOtherCallsKeepTheSessionsLimit() async throws {
@@ -108,6 +110,9 @@ final class AnswerTimeoutTests: XCTestCase {
             "models": { client, _ in _ = try await client.models() },
             "chat": { client, options in
                 _ = try await client.chatCompletions(model: "m", messages: [.user("hi")], options: options)
+            },
+            "responses stream": { client, options in
+                _ = try await client.responsesEvents(model: "m", input: "hi", options: options)
             },
             "generic": { client, options in
                 let _: Data = try await client.request(
