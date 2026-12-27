@@ -48,7 +48,7 @@ extension TrustedRouter {
 
         return try await request(
             method: "POST", path: "/messages", body: body,
-            options: automaticIdempotencyOptions(options)
+            options: wholeAnswerOptions(options)
         )
     }
 
@@ -71,7 +71,7 @@ extension TrustedRouter {
 
         return try await request(
             method: "POST", path: "/responses", body: body,
-            options: automaticIdempotencyOptions(options)
+            options: wholeAnswerOptions(options)
         )
     }
 

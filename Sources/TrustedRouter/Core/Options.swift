@@ -178,7 +178,10 @@ public struct PerCallOptions {
     public var workspaceId: String?
     /// Stable key used to deduplicate retried requests.
     public var idempotencyKey: String?
-    /// Request timeout in seconds.
+    /// Request timeout in seconds: how long the server may be silent. Without one, the
+    /// session's own `timeoutIntervalForRequest` counts, and where that is the system's
+    /// minute, `messages` and `responses` get
+    /// ``TrustedRouterConstants/defaultAnswerTimeout``.
     public var timeout: TimeInterval?
 
     /// Creates a `PerCallOptions` with the supplied values.

@@ -16,7 +16,7 @@ let package = Package(
     name: "MyApp",
     platforms: [.macOS(.v13)],
     dependencies: [
-        .package(url: "https://github.com/Lore-Hex/trusted-router-swift.git", from: "0.10.0")
+        .package(url: "https://github.com/Lore-Hex/trusted-router-swift.git", from: "0.10.1")
     ],
     targets: [
         .executableTarget(name: "MyApp", dependencies: [
@@ -583,6 +583,11 @@ not show that an answer is gone. Never send the job file, a key or any content.
   package's currently declared deployment targets are higher).
 - **Pure Swift**: No 3rd party dependencies. Operates seamlessly on macOS, iOS, tvOS, watchOS, and Linux with `FoundationNetworking`.
 - **Retries**: Implements transparent exponential backoff on `429` responses and regional failover for `502`/`503`/`504` or transport errors.
+- **Timeouts**: `messages` and `responses` are not streamed, and the gateway allows an
+  answer an hour, so each attempt may wait an hour. Every other call may wait as long as
+  your session's `timeoutIntervalForRequest`, by default a minute, for the next bytes. A
+  `timeout` in `PerCallOptions` sets the limit of one call, and a session with a
+  `timeoutIntervalForRequest` of its own keeps it for all calls.
 - **Transport isolation**: An injected `URLSession` contributes its
   configuration (protocol handlers, proxy/cache/timeout/header/cookie policy),
   but SDK sends use a private clone without its delegate or credential store.
